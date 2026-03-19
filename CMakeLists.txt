@@ -16,7 +16,6 @@ FetchContent_Declare(
   GIT_TAG v3.5.2
 )
 FetchContent_MakeAvailable(nlohmann_json Catch2)
-
 add_library(mantis_script STATIC
   src/lexer.cpp
   src/parser.cpp
@@ -30,6 +29,10 @@ target_include_directories(mantis_script
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_link_libraries(mantis_script PUBLIC nlohmann_json::nlohmann_json)
+
+
+add_executable(mbs-example examples/main.cpp)
+target_link_libraries(mbs-example PUBLIC mantis_script)
 
 add_executable(mantis_tests
   tests/test_script.cpp
