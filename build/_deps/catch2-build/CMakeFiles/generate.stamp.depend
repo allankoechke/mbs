@@ -1,7 +1,0 @@
-# CMake generation dependency list for this directory.
-C:/Qt/Tools/CMake_64/share/cmake-3.30/Modules/CMakeDependentOption.cmake
-C:/Qt/Tools/CMake_64/share/cmake-3.30/Modules/CMakePackageConfigHelpers.cmake
-C:/Qt/Tools/CMake_64/share/cmake-3.30/Modules/GNUInstallDirs.cmake
-C:/Qt/Tools/CMake_64/share/cmake-3.30/Modules/WriteBasicConfigVersionFile.cmake
-D:/Repos/cpp-projects/mantis-script/build/_deps/catch2-src/CMake/CatchConfigOptions.cmake
-D:/Repos/cpp-projects/mantis-script/build/_deps/catch2-src/CMakeLists.txt

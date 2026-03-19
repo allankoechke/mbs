@@ -1,3 +1,0 @@
-mantis_tests 1 0
----
-mantis_tests
