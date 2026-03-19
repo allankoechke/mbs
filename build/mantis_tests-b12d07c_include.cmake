@@ -1,0 +1,5 @@
+if(EXISTS "D:/Repos/cpp-projects/mantis-script/build/mantis_tests-b12d07c_tests.cmake")
+  include("D:/Repos/cpp-projects/mantis-script/build/mantis_tests-b12d07c_tests.cmake")
+else()
+  add_test(mantis_tests_NOT_BUILT-b12d07c mantis_tests_NOT_BUILT-b12d07c)
+endif()

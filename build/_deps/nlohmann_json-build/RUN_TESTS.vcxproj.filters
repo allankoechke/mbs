@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <CustomBuild Include="D:\Repos\cpp-projects\mantis-script\build\CMakeFiles\25956d9043480b389da7ca8d327ea82f\RUN_TESTS_force.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="CMake Rules">
+      <UniqueIdentifier>{46DD07A7-6D7D-33B4-A732-F0382255708B}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>
