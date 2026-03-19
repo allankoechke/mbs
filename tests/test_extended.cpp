@@ -1,18 +1,18 @@
-// Extended suite: cparse-style cases adapted for mantis (@vars, ^ = power, null/true/false),
+// Extended suite: cparse-style cases adapted for mbs (@vars, ^ = power, null/true/false),
 // multiline / comments, and test() syntax + semantic checks.
 // Reference: https://github.com/cparse/cparse/blob/master/test-shunting-yard.cpp
 
 #include <catch2/catch_test_macros.hpp>
-#include <mantis/script.hpp>
+#include <mbs/script.hpp>
 
 #include <cmath>
 #include <nlohmann/json.hpp>
 #include <string>
 
-using mantis::EvalErr;
-using mantis::EvalOk;
-using mantis::eval_val;
-using mantis::test;
+using mbs::EvalErr;
+using mbs::EvalOk;
+using mbs::eval_val;
+using mbs::test;
 using nlohmann::json;
 
 namespace {
@@ -147,7 +147,7 @@ TEST_CASE("cparse-style string expressions", "[cparse][string]") {
   REQUIRE(ev("'foo\\tar'", v) == "foo\tar");
 }
 
-TEST_CASE("mantis rejects string + number (null), unlike cparse", "[cparse][diff]") {
+TEST_CASE("mbs rejects string + number (null), unlike cparse", "[cparse][diff]") {
   const json v = cparse_style_context();
   REQUIRE(ev("@str1 + 10", v).is_null());
   REQUIRE(ev("10 + @str2", v).is_null());
@@ -295,7 +295,7 @@ TEST_CASE("eval_val returns EvalErr on parse failure", "[syntax][eval]") {
 }
 
 TEST_CASE("string indexing is unsupported (null)", "[diff][cparse]") {
-  // cparse: 'foobar'[0] == 'f' — mantis has no string[] yet
+  // cparse: 'foobar'[0] == 'f' — mbs has no string[] yet
   REQUIRE(ev("'foobar'[0]", json::object()).is_null());
 }
 

@@ -6,7 +6,7 @@
 #include <string_view>
 #include <variant>
 
-namespace mantis {
+namespace mbs {
     struct SourceLocation {
         std::size_t line{1};
         std::size_t column{1};
@@ -42,4 +42,4 @@ namespace mantis {
     };
 
     EvalBoolResult eval_true(std::string_view source, const nlohmann::json &context);
-} // namespace mantis
+} // namespace mbs

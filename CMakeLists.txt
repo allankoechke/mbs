@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(mantis-script LANGUAGES CXX)
+project(mbs LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,28 +16,28 @@ FetchContent_Declare(
   GIT_TAG v3.5.2
 )
 FetchContent_MakeAvailable(nlohmann_json Catch2)
-add_library(mantis_script STATIC
+add_library(mbs STATIC
   src/lexer.cpp
   src/parser.cpp
   src/evaluator.cpp
   src/script.cpp
 )
-target_include_directories(mantis_script
+target_include_directories(mbs
   PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
-target_link_libraries(mantis_script PUBLIC nlohmann_json::nlohmann_json)
+target_link_libraries(mbs PUBLIC nlohmann_json::nlohmann_json)
 
 
 add_executable(mbs-example examples/main.cpp)
-target_link_libraries(mbs-example PUBLIC mantis_script)
+target_link_libraries(mbs-example PUBLIC mbs)
 
-add_executable(mantis_tests
+add_executable(mbs_tests
   tests/test_script.cpp
   tests/test_extended.cpp
 )
-target_link_libraries(mantis_tests PRIVATE mantis_script Catch2::Catch2WithMain)
+target_link_libraries(mbs_tests PRIVATE mbs Catch2::Catch2WithMain)
 include(CTest)
-add_test(NAME mantis_tests COMMAND $<TARGET_FILE:mantis_tests>)
+add_test(NAME mbs_tests COMMAND $<TARGET_FILE:mbs_tests>)

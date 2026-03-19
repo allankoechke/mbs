@@ -4,7 +4,7 @@
 #include <cmath>
 #include <stdexcept>
 
-namespace mantis {
+namespace mbs {
 
 Lexer::Lexer(const std::string_view src) : src_(src) {}
 
@@ -307,4 +307,4 @@ std::string tokenKindName(const TokenKind k) {
   }
 }
 
-}  // namespace mantis
+}  // namespace mbs

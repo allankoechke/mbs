@@ -2,7 +2,7 @@
 
 #include <utility>
 
-namespace mantis {
+namespace mbs {
 
 std::vector<Token> tokenize(std::string_view source) {
   Lexer lex(source);
@@ -385,4 +385,4 @@ std::unique_ptr<ast::Expr> parse(std::string_view source) {
   return parseTokens(tok);
 }
 
-}  // namespace mantis
+}  // namespace mbs

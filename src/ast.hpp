@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace mantis::ast {
+namespace mbs::ast {
     enum class BinOp {
         Add,
         Sub,
@@ -59,4 +59,4 @@ namespace mantis::ast {
 
         std::vector<ObjPair> objectPairs; // Object
     };
-} // namespace mantis::ast
+} // namespace mbs::ast

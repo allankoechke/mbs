@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace mantis {
+namespace mbs {
 
 struct ParseError : std::runtime_error {
   SourceLocation loc;
@@ -21,4 +21,4 @@ std::unique_ptr<ast::Expr> parse(std::string_view source);
 
 std::unique_ptr<ast::Expr> parseTokens(const std::vector<Token>& tokens);
 
-}  // namespace mantis
+}  // namespace mbs

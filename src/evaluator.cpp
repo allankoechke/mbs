@@ -7,7 +7,7 @@
 #include <sstream>
 #include <string>
 
-namespace mantis {
+namespace mbs {
 
 namespace {
 
@@ -457,4 +457,4 @@ std::optional<std::string> semantic_check_impl(const ast::Expr& expr) {
 
 std::optional<std::string> semantic_check(const ast::Expr& expr) { return semantic_check_impl(expr); }
 
-}  // namespace mantis
+}  // namespace mbs

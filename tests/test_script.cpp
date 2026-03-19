@@ -1,13 +1,13 @@
 #include <catch2/catch_test_macros.hpp>
-#include <mantis/script.hpp>
+#include <mbs/script.hpp>
 
 #include <nlohmann/json.hpp>
 
-using mantis::EvalErr;
-using mantis::EvalOk;
-using mantis::eval_true;
-using mantis::eval_val;
-using mantis::test;
+using mbs::EvalErr;
+using mbs::EvalOk;
+using mbs::eval_true;
+using mbs::eval_val;
+using mbs::test;
 using nlohmann::json;
 
 TEST_CASE("single-line comments are skipped", "[lexer]") {

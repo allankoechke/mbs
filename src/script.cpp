@@ -1,11 +1,11 @@
-#include "mantis/script.hpp"
+#include "mbs/script.hpp"
 
 #include "evaluator.hpp"
 #include "parser.hpp"
 
 #include <exception>
 
-namespace mantis {
+namespace mbs {
 
 TestResult test(std::string_view source) {
   try {
@@ -51,4 +51,4 @@ EvalBoolResult eval_true(const std::string_view source, const nlohmann::json& co
   return EvalBoolResult{true, json_truthy(value), {}, std::nullopt};
 }
 
-}  // namespace mantis
+}  // namespace mbs

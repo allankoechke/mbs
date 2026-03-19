@@ -1,12 +1,12 @@
 #pragma once
 
-#include "mantis/script.hpp"
+#include "mbs/script.hpp"
 
 #include <string>
 #include <string_view>
 #include <vector>
 
-namespace mantis {
+namespace mbs {
 
 enum class TokenKind {
   End,
@@ -75,4 +75,4 @@ class Lexer {
 
 std::string tokenKindName(TokenKind k);
 
-}  // namespace mantis
+}  // namespace mbs
