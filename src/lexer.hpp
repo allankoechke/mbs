@@ -1,6 +1,6 @@
 #pragma once
 
-#include "mbs/script.hpp"
+#include "../include/mbs/script.hpp"
 
 #include <string>
 #include <string_view>

@@ -1,4 +1,4 @@
-#include "mbs/script.hpp"
+#include "../include/mbs/script.hpp"
 
 #include "evaluator.hpp"
 #include "parser.hpp"
