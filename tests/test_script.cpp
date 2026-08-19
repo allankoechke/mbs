@@ -118,3 +118,50 @@ TEST_CASE("short-circuit and skips rhs", "[eval]") {
   REQUIRE(std::holds_alternative<EvalOk>(r));
   REQUIRE(std::get<EvalOk>(r).value == false);
 }
+
+TEST_CASE("string repeat with huge count returns null", "[security]") {
+  auto r = eval_val(R"("x" * 999999999)", json::object());
+  REQUIRE(std::holds_alternative<EvalOk>(r));
+  REQUIRE(std::get<EvalOk>(r).value.is_null());
+}
+
+TEST_CASE("number * string with huge count returns null", "[security]") {
+  auto r = eval_val(R"(999999999 * "y")", json::object());
+  REQUIRE(std::holds_alternative<EvalOk>(r));
+  REQUIRE(std::get<EvalOk>(r).value.is_null());
+}
+
+TEST_CASE("deeply nested parentheses throw parse depth error", "[security]") {
+  std::string expr(2000, '(');
+  expr += "1";
+  expr += std::string(2000, ')');
+  auto r = eval_val(expr, json::object());
+  REQUIRE(std::holds_alternative<EvalErr>(r));
+  REQUIRE(std::get<EvalErr>(r).error.find("deeply nested") != std::string::npos);
+}
+
+TEST_CASE("deeply nested unary chains throw parse depth error", "[security]") {
+  std::string expr(2000, '!');
+  expr += "true";
+  auto r = eval_val(expr, json::object());
+  REQUIRE(std::holds_alternative<EvalErr>(r));
+  REQUIRE(std::get<EvalErr>(r).error.find("deeply nested") != std::string::npos);
+}
+
+TEST_CASE("evaluation depth exceeded throws error", "[security]") {
+  std::string expr(600, '(');
+  expr += "1";
+  expr += std::string(600, ')');
+  auto r = eval_val(expr, json::object());
+  REQUIRE(std::holds_alternative<EvalErr>(r));
+  auto& err = std::get<EvalErr>(r).error;
+  bool is_depth_error = err.find("deeply nested") != std::string::npos ||
+                        err.find("depth exceeded") != std::string::npos;
+  REQUIRE(is_depth_error);
+}
+
+TEST_CASE("moderate string repeat still works", "[security]") {
+  auto r = eval_val(R"("ab" * 100)", json::object());
+  REQUIRE(std::holds_alternative<EvalOk>(r));
+  REQUIRE(std::get<EvalOk>(r).value.get<std::string>().size() == 200);
+}

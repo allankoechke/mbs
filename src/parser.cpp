@@ -4,6 +4,8 @@
 
 namespace mbs {
 
+inline constexpr int MAX_PARSE_DEPTH = 512;
+
 std::vector<Token> tokenize(std::string_view source) {
   Lexer lex(source);
   std::vector<Token> out;
@@ -23,7 +25,10 @@ class Parser {
  public:
   explicit Parser(const std::vector<Token>& tok) : tok_(tok) {}
 
-  std::unique_ptr<ast::Expr> parseExpr() { return parseOr(); }
+  std::unique_ptr<ast::Expr> parseExpr() {
+    ParseDepthGuard guard(depth_, *this);
+    return parseOr();
+  }
 
   void expectEnd() {
     if (peek().kind != TokenKind::End) {
@@ -34,6 +39,21 @@ class Parser {
  private:
   const std::vector<Token>& tok_;
   std::size_t i_{0};
+  int depth_{0};
+
+  struct ParseDepthGuard {
+    int& d;
+    ParseDepthGuard(int& depth, const Parser& p) : d(depth) {
+      if (++d > MAX_PARSE_DEPTH) {
+        --d;
+        const Token& t = p.peek();
+        throw ParseError(t.start, "expression too deeply nested (limit 512)");
+      }
+    }
+    ~ParseDepthGuard() { --d; }
+    ParseDepthGuard(const ParseDepthGuard&) = delete;
+    ParseDepthGuard& operator=(const ParseDepthGuard&) = delete;
+  };
 
   const Token& peek() const { return tok_.at(i_); }
   Token consume() { return tok_.at(i_++); }
@@ -170,6 +190,7 @@ class Parser {
   }
 
   std::unique_ptr<ast::Expr> parseUnary() {
+    ParseDepthGuard guard(depth_, *this);
     if (peek().kind == TokenKind::Bang) {
       consume();
       auto c = parseUnary();
@@ -256,6 +277,7 @@ class Parser {
   }
 
   std::unique_ptr<ast::Expr> parsePrimary() {
+    ParseDepthGuard guard(depth_, *this);
     switch (peek().kind) {
       case TokenKind::Null: {
         consume();

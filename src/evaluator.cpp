@@ -11,6 +11,20 @@ namespace mbs {
 
 namespace {
 
+thread_local int t_eval_depth = 0;
+
+struct DepthGuard {
+  DepthGuard() {
+    if (++t_eval_depth > MAX_EVAL_DEPTH) {
+      --t_eval_depth;
+      throw EvalError("evaluation depth exceeded (limit 512)");
+    }
+  }
+  ~DepthGuard() { --t_eval_depth; }
+  DepthGuard(const DepthGuard&) = delete;
+  DepthGuard& operator=(const DepthGuard&) = delete;
+};
+
 bool is_integral_number(const nlohmann::json& j, std::int64_t* out) {
   if (!j.is_number()) {
     return false;
@@ -37,6 +51,24 @@ std::optional<std::int64_t> repeat_count(const nlohmann::json& j) {
     return std::nullopt;
   }
   return v;
+}
+
+nlohmann::json repeat_string(const std::string& s, std::int64_t c) {
+  if (c <= 0) {
+    return std::string();
+  }
+  if (s.empty()) {
+    return std::string();
+  }
+  if (c > 0 && s.size() > MAX_STRING_SIZE / static_cast<std::size_t>(c)) {
+    return nullptr;
+  }
+  std::string out;
+  out.reserve(s.size() * static_cast<std::size_t>(c));
+  for (std::int64_t i = 0; i < c; ++i) {
+    out += s;
+  }
+  return out;
 }
 
 nlohmann::json json_empty_prop(const nlohmann::json& v) {
@@ -254,37 +286,13 @@ nlohmann::json eval_binary_shortcircuit(ast::BinOp op, const ast::Expr& expr, co
       }
       if (l.is_string() && r.is_number()) {
         auto n = repeat_count(r);
-        if (!n.has_value()) {
-          return nullptr;
-        }
-        const std::string& s = l.get_ref<const std::string&>();
-        std::int64_t c = *n;
-        if (c <= 0) {
-          return std::string();
-        }
-        std::string out;
-        out.reserve(static_cast<std::size_t>(s.size() * static_cast<std::size_t>(c)));
-        for (std::int64_t i = 0; i < c; ++i) {
-          out += s;
-        }
-        return out;
+        if (!n.has_value()) return nullptr;
+        return repeat_string(l.get_ref<const std::string&>(), *n);
       }
       if (l.is_number() && r.is_string()) {
         auto n = repeat_count(l);
-        if (!n.has_value()) {
-          return nullptr;
-        }
-        const std::string& s = r.get_ref<const std::string&>();
-        std::int64_t c = *n;
-        if (c <= 0) {
-          return std::string();
-        }
-        std::string out;
-        out.reserve(static_cast<std::size_t>(s.size() * static_cast<std::size_t>(c)));
-        for (std::int64_t i = 0; i < c; ++i) {
-          out += s;
-        }
-        return out;
+        if (!n.has_value()) return nullptr;
+        return repeat_string(r.get_ref<const std::string&>(), *n);
       }
       return nullptr;
     }
@@ -332,6 +340,7 @@ bool json_truthy(const nlohmann::json& j) {
 }
 
 nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context) {
+  DepthGuard dg;
   switch (expr.kind) {
     case ast::Expr::Kind::Literal:
       return expr.literal;
