@@ -524,3 +524,101 @@ TEST_CASE("test() rejects wrong arg counts for new methods", "[syntax][test]") {
   require_test_fail("@x.substring()");
   require_test_fail("@x.substring(1, 2, 3)");
 }
+
+// --- TASK 7: Ternary Operator ---
+
+TEST_CASE("ternary operator basic", "[ternary]") {
+  REQUIRE(ev(R"(true ? "yes" : "no")") == "yes");
+  REQUIRE(ev(R"(false ? "yes" : "no")") == "no");
+  REQUIRE(ev("1 ? 10 : 20") == 10);
+  REQUIRE(ev("0 ? 10 : 20") == 20);
+  REQUIRE(ev("null ? 10 : 20") == 20);
+}
+
+TEST_CASE("ternary operator with context", "[ternary]") {
+  json ctx = {{"x", 5}, {"name", "Alice"}};
+  REQUIRE(ev("@x > 3 ? \"big\" : \"small\"", ctx) == "big");
+  REQUIRE(ev("@x < 3 ? \"big\" : \"small\"", ctx) == "small");
+  REQUIRE(ev(R"(@name == "Alice" ? "hi Alice" : "who?")", ctx) == "hi Alice");
+}
+
+TEST_CASE("ternary operator nested", "[ternary]") {
+  REQUIRE(ev("true ? true ? 1 : 2 : 3") == 1);
+  REQUIRE(ev("true ? false ? 1 : 2 : 3") == 2);
+  REQUIRE(ev("false ? 1 : true ? 2 : 3") == 2);
+  REQUIRE(ev("false ? 1 : false ? 2 : 3") == 3);
+}
+
+TEST_CASE("ternary operator lazy evaluation", "[ternary]") {
+  json ctx = {{"x", 0}};
+  REQUIRE(ev("@x == 0 ? 42 : 1 / @x", ctx) == 42);
+}
+
+TEST_CASE("ternary with complex expressions", "[ternary]") {
+  REQUIRE(ev("(1 + 1 == 2) ? 100 : 200") == 100);
+  json ctx = {{"arr", json::array({1, 2, 3})}};
+  REQUIRE(ev("@arr.size() > 0 ? @arr[0] : null", ctx) == 1);
+}
+
+TEST_CASE("ternary interacts with null coalescing", "[ternary]") {
+  REQUIRE(ev("true ? null ?? 42 : 0") == 42);
+  REQUIRE(ev("false ? 0 : null ?? 99") == 99);
+}
+
+TEST_CASE("test() validates ternary expressions", "[ternary][syntax]") {
+  require_test_ok("@x ? 1 : 2");
+  require_test_ok("true ? @x.size() : 0");
+}
+
+// --- TASK 7: in Operator ---
+
+TEST_CASE("in operator with arrays", "[in]") {
+  json ctx = {{"arr", json::array({1, 2, 3, "hello", true})}};
+  REQUIRE(ev("2 in @arr", ctx) == true);
+  REQUIRE(ev("5 in @arr", ctx) == false);
+  REQUIRE(ev(R"("hello" in @arr)", ctx) == true);
+  REQUIRE(ev(R"("world" in @arr)", ctx) == false);
+  REQUIRE(ev("true in @arr", ctx) == true);
+  REQUIRE(ev("false in @arr", ctx) == false);
+}
+
+TEST_CASE("in operator with objects", "[in]") {
+  json ctx = {{"obj", {{"a", 1}, {"b", 2}}}};
+  REQUIRE(ev(R"("a" in @obj)", ctx) == true);
+  REQUIRE(ev(R"("c" in @obj)", ctx) == false);
+  REQUIRE(ev(R"("b" in @obj)", ctx) == true);
+}
+
+TEST_CASE("in operator with non-string key on object", "[in]") {
+  json ctx = {{"obj", {{"a", 1}}}};
+  REQUIRE(ev("1 in @obj", ctx).is_null());
+}
+
+TEST_CASE("in operator with non-collection", "[in]") {
+  REQUIRE(ev("1 in 42").is_null());
+  REQUIRE(ev(R"(1 in "hello")").is_null());
+  REQUIRE(ev("1 in null").is_null());
+}
+
+TEST_CASE("in operator with inline literals", "[in]") {
+  REQUIRE(ev("1 in [1, 2, 3]") == true);
+  REQUIRE(ev("4 in [1, 2, 3]") == false);
+  REQUIRE(ev(R"("x" in {x: 1, y: 2})") == true);
+  REQUIRE(ev(R"("z" in {x: 1, y: 2})") == false);
+}
+
+TEST_CASE("in operator combined with other operators", "[in]") {
+  REQUIRE(ev("1 in [1, 2] && 3 in [3, 4]") == true);
+  REQUIRE(ev("1 in [1, 2] && 5 in [3, 4]") == false);
+  REQUIRE(ev("5 in [1, 2] || 3 in [3, 4]") == true);
+}
+
+TEST_CASE("in operator with ternary", "[in][ternary]") {
+  REQUIRE(ev(R"(2 in [1,2,3] ? "found" : "missing")") == "found");
+  REQUIRE(ev(R"(9 in [1,2,3] ? "found" : "missing")") == "missing");
+}
+
+TEST_CASE("test() validates in expressions", "[in][syntax]") {
+  require_test_ok("@x in @arr");
+  require_test_ok("1 in [1, 2, 3]");
+}

@@ -519,6 +519,22 @@ nlohmann::json eval_binary_shortcircuit(ast::BinOp op, const ast::Expr& expr, co
         return result;
       }
       return nullptr;
+    case ast::BinOp::In:
+      if (r.is_array()) {
+        for (const auto& el : r) {
+          if (el == l) {
+            return true;
+          }
+        }
+        return false;
+      }
+      if (r.is_object()) {
+        if (!l.is_string()) {
+          return nullptr;
+        }
+        return r.contains(l.get_ref<const std::string&>());
+      }
+      return nullptr;
     default:
       return nullptr;
   }
@@ -579,6 +595,13 @@ nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context) {
     }
     case ast::Expr::Kind::Binary:
       return eval_binary_shortcircuit(expr.binOp, expr, context);
+    case ast::Expr::Kind::Ternary: {
+      nlohmann::json cond = eval_expr(*expr.left, context);
+      if (json_truthy(cond)) {
+        return eval_expr(*expr.right, context);
+      }
+      return eval_expr(*expr.elseExpr, context);
+    }
     case ast::Expr::Kind::Chain:
       return eval_chain(expr, context);
     case ast::Expr::Kind::Array: {
@@ -616,6 +639,13 @@ std::optional<std::string> semantic_check_impl(const ast::Expr& expr) {
         return a;
       }
       return semantic_check_impl(*expr.right);
+    }
+    case ast::Expr::Kind::Ternary: {
+      auto a = semantic_check_impl(*expr.left);
+      if (a.has_value()) return a;
+      auto b = semantic_check_impl(*expr.right);
+      if (b.has_value()) return b;
+      return semantic_check_impl(*expr.elseExpr);
     }
     case ast::Expr::Kind::Chain: {
       if (expr.chainBase) {

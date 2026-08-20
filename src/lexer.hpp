@@ -43,6 +43,7 @@ enum class TokenKind {
   Percent,
   QuestionQuestion,
   Question,
+  In,
 };
 
 struct Token {

@@ -27,7 +27,24 @@ class Parser {
 
   std::unique_ptr<ast::Expr> parseExpr() {
     ParseDepthGuard guard(depth_, *this);
-    return parseNullCoalesce();
+    return parseTernary();
+  }
+
+  std::unique_ptr<ast::Expr> parseTernary() {
+    auto cond = parseNullCoalesce();
+    if (peek().kind == TokenKind::Question) {
+      consume();
+      auto thenExpr = parseExpr();
+      expect(TokenKind::Colon, "':' in ternary expression");
+      auto elseExpr = parseExpr();
+      auto n = std::make_unique<ast::Expr>();
+      n->kind = ast::Expr::Kind::Ternary;
+      n->left = std::move(cond);
+      n->right = std::move(thenExpr);
+      n->elseExpr = std::move(elseExpr);
+      return n;
+    }
+    return cond;
   }
 
   std::unique_ptr<ast::Expr> parseNullCoalesce() {
@@ -144,6 +161,9 @@ class Parser {
       } else if (peek().kind == TokenKind::Ge) {
         consume();
         op = ast::BinOp::Ge;
+      } else if (peek().kind == TokenKind::In) {
+        consume();
+        op = ast::BinOp::In;
       } else {
         break;
       }

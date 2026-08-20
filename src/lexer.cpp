@@ -181,6 +181,10 @@ Token Lexer::lexIdentOrKeyword() {
     return Token{TokenKind::Null, id, 0, {}, start};
   }
 
+  if (id == "in") {
+    return Token{TokenKind::In, id, 0, {}, start};
+  }
+
   return Token{TokenKind::Ident, id, 0, {}, start};
 }
 
