@@ -15,6 +15,15 @@ namespace mbs {
 namespace {
 
 thread_local int t_eval_depth = 0;
+thread_local const FunctionRegistry* t_func_registry = nullptr;
+
+struct RegistryGuard {
+  const FunctionRegistry* prev;
+  explicit RegistryGuard(const FunctionRegistry* r) : prev(t_func_registry) { t_func_registry = r; }
+  ~RegistryGuard() { t_func_registry = prev; }
+  RegistryGuard(const RegistryGuard&) = delete;
+  RegistryGuard& operator=(const RegistryGuard&) = delete;
+};
 
 struct DepthGuard {
   DepthGuard() {
@@ -314,6 +323,12 @@ nlohmann::json call_method(const nlohmann::json& v, const std::string& name,
       arr.push_back(it.value());
     }
     return arr;
+  }
+  if (t_func_registry) {
+    auto it = t_func_registry->find(name);
+    if (it != t_func_registry->end()) {
+      return it->second(v, args);
+    }
   }
   return nullptr;
 }
@@ -625,31 +640,32 @@ nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context) {
 
 namespace {
 
-std::optional<std::string> semantic_check_impl(const ast::Expr& expr) {
+std::optional<std::string> semantic_check_impl(const ast::Expr& expr,
+                                               const FunctionRegistry* funcs) {
   switch (expr.kind) {
     case ast::Expr::Kind::Literal:
     case ast::Expr::Kind::ContextVar:
       return std::nullopt;
     case ast::Expr::Kind::Unary: {
-      return semantic_check_impl(*expr.child);
+      return semantic_check_impl(*expr.child, funcs);
     }
     case ast::Expr::Kind::Binary: {
-      auto a = semantic_check_impl(*expr.left);
+      auto a = semantic_check_impl(*expr.left, funcs);
       if (a.has_value()) {
         return a;
       }
-      return semantic_check_impl(*expr.right);
+      return semantic_check_impl(*expr.right, funcs);
     }
     case ast::Expr::Kind::Ternary: {
-      auto a = semantic_check_impl(*expr.left);
+      auto a = semantic_check_impl(*expr.left, funcs);
       if (a.has_value()) return a;
-      auto b = semantic_check_impl(*expr.right);
+      auto b = semantic_check_impl(*expr.right, funcs);
       if (b.has_value()) return b;
-      return semantic_check_impl(*expr.elseExpr);
+      return semantic_check_impl(*expr.elseExpr, funcs);
     }
     case ast::Expr::Kind::Chain: {
       if (expr.chainBase) {
-        auto b = semantic_check_impl(*expr.chainBase);
+        auto b = semantic_check_impl(*expr.chainBase, funcs);
         if (b.has_value()) {
           return b;
         }
@@ -711,24 +727,27 @@ std::optional<std::string> semantic_check_impl(const ast::Expr& expr) {
               }
             }
           }
+          if (!known && funcs && funcs->count(seg.name)) {
+            known = true;
+          }
           if (!known) {
             return std::string("unknown method: ") + seg.name;
           }
           for (const auto& a : seg.args) {
-            auto e = semantic_check_impl(*a);
+            auto e = semantic_check_impl(*a, funcs);
             if (e.has_value()) {
               return e;
             }
           }
         } else if (seg.kind == ast::Segment::Kind::Index) {
-          return semantic_check_impl(*seg.indexExpr);
+          return semantic_check_impl(*seg.indexExpr, funcs);
         }
       }
       return std::nullopt;
     }
     case ast::Expr::Kind::Array: {
       for (const auto& el : expr.arrayElems) {
-        auto e = semantic_check_impl(*el);
+        auto e = semantic_check_impl(*el, funcs);
         if (e.has_value()) {
           return e;
         }
@@ -737,7 +756,7 @@ std::optional<std::string> semantic_check_impl(const ast::Expr& expr) {
     }
     case ast::Expr::Kind::Object: {
       for (const auto& p : expr.objectPairs) {
-        auto e = semantic_check_impl(*p.value);
+        auto e = semantic_check_impl(*p.value, funcs);
         if (e.has_value()) {
           return e;
         }
@@ -751,6 +770,18 @@ std::optional<std::string> semantic_check_impl(const ast::Expr& expr) {
 
 }  // namespace
 
-std::optional<std::string> semantic_check(const ast::Expr& expr) { return semantic_check_impl(expr); }
+std::optional<std::string> semantic_check(const ast::Expr& expr) {
+  return semantic_check_impl(expr, nullptr);
+}
+
+std::optional<std::string> semantic_check(const ast::Expr& expr, const FunctionRegistry& funcs) {
+  return semantic_check_impl(expr, &funcs);
+}
+
+nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context,
+                         const FunctionRegistry& funcs) {
+  RegistryGuard rg(&funcs);
+  return eval_expr(expr, context);
+}
 
 }  // namespace mbs

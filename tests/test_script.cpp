@@ -296,3 +296,161 @@ TEST_CASE("&& and || always return bool (B2)", "[bugfix]") {
     REQUIRE(std::get<EvalOk>(r).value.is_boolean());
   }
 }
+
+// --- Precompilation API (F14) ---
+
+TEST_CASE("Script::compile + eval_val reuses AST", "[precompile]") {
+  mbs::Script s;
+  auto compiled = s.compile("@x + 1");
+
+  SECTION("evaluates with different contexts") {
+    auto r1 = s.eval_val(compiled, json{{"x", 1}});
+    REQUIRE(std::holds_alternative<EvalOk>(r1));
+    REQUIRE(std::get<EvalOk>(r1).value == 2.0);
+
+    auto r2 = s.eval_val(compiled, json{{"x", 2}});
+    REQUIRE(std::holds_alternative<EvalOk>(r2));
+    REQUIRE(std::get<EvalOk>(r2).value == 3.0);
+  }
+
+  SECTION("eval_true on compiled expression") {
+    auto r = s.eval_true(compiled, json{{"x", 1}});
+    REQUIRE(r.ok);
+    REQUIRE(r.value == true);
+  }
+}
+
+TEST_CASE("Script::compile rejects invalid expressions", "[precompile]") {
+  mbs::Script s;
+  REQUIRE_THROWS(s.compile("1 +"));
+}
+
+TEST_CASE("Script::compile respects max_source_length", "[precompile]") {
+  mbs::Script s;
+  REQUIRE_THROWS_AS(s.compile("1 + 2", 3), std::runtime_error);
+  REQUIRE_NOTHROW(s.compile("1 + 2", 10));
+}
+
+TEST_CASE("Script::eval_val with source string works", "[precompile]") {
+  mbs::Script s;
+  auto r = s.eval_val("1 + 2", json::object());
+  REQUIRE(std::holds_alternative<EvalOk>(r));
+  REQUIRE(std::get<EvalOk>(r).value == 3.0);
+}
+
+TEST_CASE("Script::eval_true with source string works", "[precompile]") {
+  mbs::Script s;
+  auto r = s.eval_true("1 > 0", json::object());
+  REQUIRE(r.ok);
+  REQUIRE(r.value == true);
+}
+
+TEST_CASE("Uncompiled CompiledExpr returns error", "[precompile]") {
+  mbs::Script s;
+  mbs::CompiledExpr empty;
+  REQUIRE(!empty);
+  auto r = s.eval_val(empty, json::object());
+  REQUIRE(std::holds_alternative<EvalErr>(r));
+}
+
+// --- Custom Function Registry (F15) ---
+
+TEST_CASE("register_function: basic custom method", "[custom-func]") {
+  mbs::Script s;
+  s.register_function("double", [](const json& target, const std::vector<json>&) -> json {
+    if (!target.is_number()) return nullptr;
+    return target.get<double>() * 2;
+  });
+
+  auto r = s.eval_val("(5).double()", json::object());
+  REQUIRE(std::holds_alternative<EvalOk>(r));
+  REQUIRE(std::get<EvalOk>(r).value == 10.0);
+}
+
+TEST_CASE("register_function: custom method with arguments", "[custom-func]") {
+  mbs::Script s;
+  s.register_function("add", [](const json& target, const std::vector<json>& args) -> json {
+    if (!target.is_number() || args.empty() || !args[0].is_number()) return nullptr;
+    return target.get<double>() + args[0].get<double>();
+  });
+
+  auto r = s.eval_val("(10).add(5)", json::object());
+  REQUIRE(std::holds_alternative<EvalOk>(r));
+  REQUIRE(std::get<EvalOk>(r).value == 15.0);
+}
+
+TEST_CASE("register_function: custom method on string", "[custom-func]") {
+  mbs::Script s;
+  s.register_function("reverse", [](const json& target, const std::vector<json>&) -> json {
+    if (!target.is_string()) return nullptr;
+    std::string result = target.get<std::string>();
+    std::reverse(result.begin(), result.end());
+    return result;
+  });
+
+  auto r = s.eval_val(R"("hello".reverse())", json::object());
+  REQUIRE(std::holds_alternative<EvalOk>(r));
+  REQUIRE(std::get<EvalOk>(r).value == "olleh");
+}
+
+TEST_CASE("register_function: unknown method still fails semantic check", "[custom-func]") {
+  mbs::Script s;
+  REQUIRE_THROWS(s.compile("(5).unknown()"));
+}
+
+TEST_CASE("register_function: registered method passes semantic check", "[custom-func]") {
+  mbs::Script s;
+  s.register_function("custom", [](const json& target, const std::vector<json>&) -> json {
+    return target;
+  });
+  REQUIRE_NOTHROW(s.compile("(5).custom()"));
+}
+
+TEST_CASE("register_function: works with compiled expressions", "[custom-func]") {
+  mbs::Script s;
+  s.register_function("triple", [](const json& target, const std::vector<json>&) -> json {
+    if (!target.is_number()) return nullptr;
+    return target.get<double>() * 3;
+  });
+
+  auto compiled = s.compile("@x.triple()");
+  auto r1 = s.eval_val(compiled, json{{"x", 3}});
+  REQUIRE(std::holds_alternative<EvalOk>(r1));
+  REQUIRE(std::get<EvalOk>(r1).value == 9.0);
+
+  auto r2 = s.eval_val(compiled, json{{"x", 7}});
+  REQUIRE(std::holds_alternative<EvalOk>(r2));
+  REQUIRE(std::get<EvalOk>(r2).value == 21.0);
+}
+
+TEST_CASE("register_function: custom method in nested expression", "[custom-func]") {
+  mbs::Script s;
+  s.register_function("double", [](const json& target, const std::vector<json>&) -> json {
+    if (!target.is_number()) return nullptr;
+    return target.get<double>() * 2;
+  });
+
+  auto r = s.eval_val("(3).double() + (4).double()", json::object());
+  REQUIRE(std::holds_alternative<EvalOk>(r));
+  REQUIRE(std::get<EvalOk>(r).value == 14.0);
+}
+
+TEST_CASE("register_function: builtin methods still work alongside custom", "[custom-func]") {
+  mbs::Script s;
+  s.register_function("double", [](const json& target, const std::vector<json>&) -> json {
+    if (!target.is_number()) return nullptr;
+    return target.get<double>() * 2;
+  });
+
+  SECTION("builtin size still works") {
+    auto r = s.eval_val(R"("hello".size())", json::object());
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value == 5);
+  }
+
+  SECTION("custom double works") {
+    auto r = s.eval_val("(5).double()", json::object());
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value == 10.0);
+  }
+}
