@@ -221,13 +221,13 @@ nlohmann::json eval_binary_shortcircuit(ast::BinOp op, const ast::Expr& expr, co
     if (!json_truthy(l)) {
       return false;
     }
-    return eval_expr(*expr.right, context);
+    return nlohmann::json(json_truthy(eval_expr(*expr.right, context)));
   }
   if (op == ast::BinOp::Or) {
     if (json_truthy(l)) {
       return true;
     }
-    return eval_expr(*expr.right, context);
+    return nlohmann::json(json_truthy(eval_expr(*expr.right, context)));
   }
   nlohmann::json r = eval_expr(*expr.right, context);
   switch (op) {

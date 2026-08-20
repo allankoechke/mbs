@@ -238,3 +238,61 @@ TEST_CASE("out-of-range number literal gives descriptive error (S8)", "[security
   REQUIRE(std::holds_alternative<EvalErr>(r));
   REQUIRE(std::get<EvalErr>(r).error.find("out of range") != std::string::npos);
 }
+
+TEST_CASE("malformed scientific notation does not eat operators (B1)", "[bugfix]") {
+  SECTION("1e+ without trailing digit produces error (not silent consumption)") {
+    auto r = eval_val("1e+", json::object());
+    REQUIRE(std::holds_alternative<EvalErr>(r));
+  }
+  SECTION("1e- without trailing digit produces error") {
+    auto r = eval_val("1e-", json::object());
+    REQUIRE(std::holds_alternative<EvalErr>(r));
+  }
+  SECTION("1e without trailing digit produces error") {
+    auto r = eval_val("1e", json::object());
+    REQUIRE(std::holds_alternative<EvalErr>(r));
+  }
+  SECTION("valid scientific notation still works") {
+    auto r = eval_val("1e2", json::object());
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value == 100.0);
+  }
+  SECTION("valid scientific notation with sign works") {
+    auto r = eval_val("1e+2", json::object());
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value == 100.0);
+  }
+  SECTION("valid negative exponent works") {
+    auto r = eval_val("1e-2", json::object());
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    auto val = std::get<EvalOk>(r).value.get<double>();
+    REQUIRE(std::fabs(val - 0.01) < 1e-9);
+  }
+}
+
+TEST_CASE("&& and || always return bool (B2)", "[bugfix]") {
+  SECTION("3 && 'hello' returns true (bool)") {
+    auto r = eval_val(R"(3 && "hello")", json::object());
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value == true);
+    REQUIRE(std::get<EvalOk>(r).value.is_boolean());
+  }
+  SECTION("false || 42 returns false (bool)") {
+    auto r = eval_val("false || 42", json::object());
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value == true);
+    REQUIRE(std::get<EvalOk>(r).value.is_boolean());
+  }
+  SECTION("true && false returns false (bool)") {
+    auto r = eval_val("true && false", json::object());
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value == false);
+    REQUIRE(std::get<EvalOk>(r).value.is_boolean());
+  }
+  SECTION("false || false returns false (bool)") {
+    auto r = eval_val("false || false", json::object());
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value == false);
+    REQUIRE(std::get<EvalOk>(r).value.is_boolean());
+  }
+}

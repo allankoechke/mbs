@@ -69,12 +69,21 @@ Token Lexer::lexNumber() {
     }
   }
   if (peek() == 'e' || peek() == 'E') {
+    const std::size_t saved_pos = pos_;
+    const std::size_t saved_line = line_;
+    const std::size_t saved_col = col_;
     advance(1);
     if (peek() == '+' || peek() == '-') {
       advance(1);
     }
-    while (std::isdigit(static_cast<unsigned char>(peek()))) {
-      advance(1);
+    if (!std::isdigit(static_cast<unsigned char>(peek()))) {
+      pos_ = saved_pos;
+      line_ = saved_line;
+      col_ = saved_col;
+    } else {
+      while (std::isdigit(static_cast<unsigned char>(peek()))) {
+        advance(1);
+      }
     }
   }
   const std::string_view numText = src_.substr(begin, pos_ - begin);

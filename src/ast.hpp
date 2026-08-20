@@ -35,7 +35,7 @@ namespace mbs::ast {
     };
 
     struct Expr {
-        enum class Kind { Literal, Unary, Binary, Chain, Array, Object, ContextVar } kind;
+        enum class Kind { Literal, Unary, Binary, Chain, Array, Object, ContextVar } kind{Kind::Literal};
 
         nlohmann::json literal; // Literal
         std::string ctxName; // ContextVar: name after @
