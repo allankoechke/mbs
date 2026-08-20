@@ -1,4 +1,5 @@
 #include "lexer.hpp"
+#include "parser.hpp"
 
 #include <cctype>
 #include <cmath>
@@ -91,9 +92,7 @@ Token Lexer::lexNumber() {
   try {
     v = std::stod(std::string(numText));
   } catch (const std::out_of_range&) {
-    throw std::runtime_error(
-        "number literal out of range at line " + std::to_string(start.line) +
-        " column " + std::to_string(start.column));
+    throw ParseError(start, "number literal out of range");
   }
   Token t{TokenKind::Number, numText, v, {}, start};
   return t;
@@ -147,7 +146,7 @@ Token Lexer::lexString(const char quote) {
   }
 
   if (peek() != quote) {
-    throw std::runtime_error("unterminated string");
+    throw ParseError(start, "unterminated string");
   }
 
   advance(1);  // closing quote
@@ -219,16 +218,15 @@ Token Lexer::next() {
     if (c == '@') {
       advance(1);
       if (!std::isalpha(static_cast<unsigned char>(peek())) && peek() != '_') {
-        throw std::runtime_error("expected identifier after @");
+        throw ParseError(start, "expected identifier after @");
       }
 
       const Token id = lexIdentOrKeyword();
       if (id.kind != TokenKind::Ident) {
-        throw std::runtime_error("invalid token after @");
+        throw ParseError(start, "invalid token after @");
       }
 
       Token t{TokenKind::AtIdent, id.text, 0, {}, start};
-      t.text = id.text;
       return t;
     }
 
@@ -274,7 +272,7 @@ Token Lexer::next() {
         if (peek(1) == '=') {
           return makeToken(TokenKind::EqEq, 2);
         }
-        throw std::runtime_error("unexpected '='");
+        throw ParseError(start, "unexpected '='");
       case '<':
         if (peek(1) == '=') {
           return makeToken(TokenKind::Le, 2);
@@ -289,14 +287,14 @@ Token Lexer::next() {
         if (peek(1) == '&') {
           return makeToken(TokenKind::AndAnd, 2);
         }
-        throw std::runtime_error("unexpected '&'");
+        throw ParseError(start, "unexpected '&'");
       case '|':
         if (peek(1) == '|') {
           return makeToken(TokenKind::OrOr, 2);
         }
-        throw std::runtime_error("unexpected '|'");
+        throw ParseError(start, "unexpected '|'");
       default:
-        throw std::runtime_error("unexpected character");
+        throw ParseError(start, "unexpected character");
     }
   }
 }

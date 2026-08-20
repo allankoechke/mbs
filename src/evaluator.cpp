@@ -79,7 +79,7 @@ nlohmann::json json_empty_prop(const nlohmann::json& v) {
     return false;
   }
   if (v.is_number()) {
-    return nullptr;
+    return false;
   }
   if (v.is_string()) {
     return v.get_ref<const std::string&>().empty();
@@ -381,9 +381,6 @@ nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context) {
       return nullptr;
     }
     case ast::Expr::Kind::Binary:
-      if (expr.binOp == ast::BinOp::And || expr.binOp == ast::BinOp::Or) {
-        return eval_binary_shortcircuit(expr.binOp, expr, context);
-      }
       return eval_binary_shortcircuit(expr.binOp, expr, context);
     case ast::Expr::Kind::Chain:
       return eval_chain(expr, context);

@@ -323,6 +323,7 @@ class Parser {
       }
       case TokenKind::Ident:
         error("bare identifiers are not allowed; use @name for context variables");
+        break;
       case TokenKind::LParen: {
         consume();
         auto e = parseExpr();
