@@ -1,11 +1,14 @@
 #include "evaluator.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace mbs {
 
@@ -166,6 +169,151 @@ nlohmann::json call_method(const nlohmann::json& v, const std::string& name,
     if (v.is_array()) return std::string("array");
     if (v.is_object()) return std::string("object");
     return nullptr;
+  }
+  if (name == "contains") {
+    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
+      return nullptr;
+    }
+    const auto& s = v.get_ref<const std::string&>();
+    const auto& needle = args[0].get_ref<const std::string&>();
+    return s.find(needle) != std::string::npos;
+  }
+  if (name == "startsWith") {
+    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
+      return nullptr;
+    }
+    const auto& s = v.get_ref<const std::string&>();
+    const auto& prefix = args[0].get_ref<const std::string&>();
+    if (prefix.size() > s.size()) return false;
+    return s.compare(0, prefix.size(), prefix) == 0;
+  }
+  if (name == "endsWith") {
+    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
+      return nullptr;
+    }
+    const auto& s = v.get_ref<const std::string&>();
+    const auto& suffix = args[0].get_ref<const std::string&>();
+    if (suffix.size() > s.size()) return false;
+    return s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+  }
+  if (name == "toLowerCase") {
+    if (args.size() != 0U || !v.is_string()) {
+      return nullptr;
+    }
+    std::string result = v.get<std::string>();
+    std::transform(result.begin(), result.end(), result.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return result;
+  }
+  if (name == "toUpperCase") {
+    if (args.size() != 0U || !v.is_string()) {
+      return nullptr;
+    }
+    std::string result = v.get<std::string>();
+    std::transform(result.begin(), result.end(), result.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return result;
+  }
+  if (name == "trim") {
+    if (args.size() != 0U || !v.is_string()) {
+      return nullptr;
+    }
+    std::string result = v.get<std::string>();
+    auto start = std::find_if_not(result.begin(), result.end(),
+                                  [](unsigned char c) { return std::isspace(c); });
+    auto end = std::find_if_not(result.rbegin(), result.rend(),
+                                [](unsigned char c) { return std::isspace(c); }).base();
+    if (start >= end) return std::string();
+    return std::string(start, end);
+  }
+  if (name == "indexOf") {
+    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
+      return nullptr;
+    }
+    const auto& s = v.get_ref<const std::string&>();
+    const auto& needle = args[0].get_ref<const std::string&>();
+    auto pos = s.find(needle);
+    if (pos == std::string::npos) return static_cast<std::int64_t>(-1);
+    return static_cast<std::int64_t>(pos);
+  }
+  if (name == "replace") {
+    if (args.size() != 2U || !v.is_string() || !args[0].is_string() || !args[1].is_string()) {
+      return nullptr;
+    }
+    std::string result = v.get<std::string>();
+    const auto& from = args[0].get_ref<const std::string&>();
+    const auto& to = args[1].get_ref<const std::string&>();
+    auto pos = result.find(from);
+    if (pos != std::string::npos) {
+      result.replace(pos, from.size(), to);
+    }
+    return result;
+  }
+  if (name == "substring") {
+    if (!v.is_string()) {
+      return nullptr;
+    }
+    const auto& s = v.get_ref<const std::string&>();
+    if (args.size() == 1U) {
+      std::int64_t start = 0;
+      if (!is_integral_number(args[0], &start)) return nullptr;
+      if (start < 0) start = 0;
+      if (static_cast<std::size_t>(start) >= s.size()) return std::string();
+      return s.substr(static_cast<std::size_t>(start));
+    }
+    if (args.size() == 2U) {
+      std::int64_t start = 0;
+      std::int64_t length = 0;
+      if (!is_integral_number(args[0], &start)) return nullptr;
+      if (!is_integral_number(args[1], &length)) return nullptr;
+      if (start < 0) start = 0;
+      if (length < 0) return std::string();
+      if (static_cast<std::size_t>(start) >= s.size()) return std::string();
+      return s.substr(static_cast<std::size_t>(start), static_cast<std::size_t>(length));
+    }
+    return nullptr;
+  }
+  if (name == "split") {
+    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
+      return nullptr;
+    }
+    const auto& s = v.get_ref<const std::string&>();
+    const auto& delim = args[0].get_ref<const std::string&>();
+    nlohmann::json arr = nlohmann::json::array();
+    if (delim.empty()) {
+      for (char c : s) {
+        arr.push_back(std::string(1, c));
+      }
+      return arr;
+    }
+    std::size_t pos = 0;
+    std::size_t found = 0;
+    while ((found = s.find(delim, pos)) != std::string::npos) {
+      arr.push_back(s.substr(pos, found - pos));
+      pos = found + delim.size();
+    }
+    arr.push_back(s.substr(pos));
+    return arr;
+  }
+  if (name == "keys") {
+    if (args.size() != 0U || !v.is_object()) {
+      return nullptr;
+    }
+    nlohmann::json arr = nlohmann::json::array();
+    for (auto it = v.begin(); it != v.end(); ++it) {
+      arr.push_back(it.key());
+    }
+    return arr;
+  }
+  if (name == "values") {
+    if (args.size() != 0U || !v.is_object()) {
+      return nullptr;
+    }
+    nlohmann::json arr = nlohmann::json::array();
+    for (auto it = v.begin(); it != v.end(); ++it) {
+      arr.push_back(it.value());
+    }
+    return arr;
   }
   return nullptr;
 }
@@ -478,14 +626,63 @@ std::optional<std::string> semantic_check_impl(const ast::Expr& expr) {
       }
       for (const ast::Segment& seg : expr.segments) {
         if (seg.kind == ast::Segment::Kind::Method) {
-          if (seg.name != "has" && seg.name != "size" && seg.name != "len" && seg.name != "type") {
+          static const std::vector<std::string> zero_arg_methods = {
+            "size", "len", "type", "toLowerCase", "toUpperCase", "trim", "keys", "values"
+          };
+          static const std::vector<std::string> one_arg_methods = {
+            "has", "contains", "startsWith", "endsWith", "indexOf", "split"
+          };
+          static const std::vector<std::string> two_arg_methods = {
+            "replace"
+          };
+          static const std::vector<std::string> variable_arg_methods = {
+            "substring"
+          };
+          bool known = false;
+          for (const auto& m : zero_arg_methods) {
+            if (seg.name == m) {
+              known = true;
+              if (seg.args.size() != 0U) {
+                return seg.name + "() expects no arguments";
+              }
+              break;
+            }
+          }
+          if (!known) {
+            for (const auto& m : one_arg_methods) {
+              if (seg.name == m) {
+                known = true;
+                if (seg.args.size() != 1U) {
+                  return seg.name + "() expects 1 argument, got " + std::to_string(seg.args.size());
+                }
+                break;
+              }
+            }
+          }
+          if (!known) {
+            for (const auto& m : two_arg_methods) {
+              if (seg.name == m) {
+                known = true;
+                if (seg.args.size() != 2U) {
+                  return seg.name + "() expects 2 arguments, got " + std::to_string(seg.args.size());
+                }
+                break;
+              }
+            }
+          }
+          if (!known) {
+            for (const auto& m : variable_arg_methods) {
+              if (seg.name == m) {
+                known = true;
+                if (seg.args.size() < 1U || seg.args.size() > 2U) {
+                  return seg.name + "() expects 1 or 2 arguments, got " + std::to_string(seg.args.size());
+                }
+                break;
+              }
+            }
+          }
+          if (!known) {
             return std::string("unknown method: ") + seg.name;
-          }
-          if (seg.name == "has" && seg.args.size() != 1U) {
-            return std::string("has() expects 1 argument, got ") + std::to_string(seg.args.size());
-          }
-          if ((seg.name == "size" || seg.name == "len" || seg.name == "type") && seg.args.size() != 0U) {
-            return seg.name + "() expects no arguments";
           }
           for (const auto& a : seg.args) {
             auto e = semantic_check_impl(*a);

@@ -373,3 +373,154 @@ TEST_CASE("test() rejects .type() with args", "[syntax][test]") {
   auto t = test("@x.type(1)");
   REQUIRE_FALSE(t.ok);
 }
+
+// --- TASK 6: String Methods ---
+
+TEST_CASE("string contains()", "[string][methods]") {
+  REQUIRE(ev(R"("hello world".contains("world"))") == true);
+  REQUIRE(ev(R"("hello world".contains("xyz"))") == false);
+  REQUIRE(ev(R"("hello".contains(""))") == true);
+  REQUIRE(ev(R"("".contains(""))") == true);
+  REQUIRE(ev("(42).contains(\"x\")").is_null());
+}
+
+TEST_CASE("string startsWith()", "[string][methods]") {
+  REQUIRE(ev(R"("hello world".startsWith("hello"))") == true);
+  REQUIRE(ev(R"("hello world".startsWith("world"))") == false);
+  REQUIRE(ev(R"("hello".startsWith(""))") == true);
+  REQUIRE(ev(R"("".startsWith("x"))") == false);
+  REQUIRE(ev("(42).startsWith(\"x\")").is_null());
+}
+
+TEST_CASE("string endsWith()", "[string][methods]") {
+  REQUIRE(ev(R"("hello world".endsWith("world"))") == true);
+  REQUIRE(ev(R"("hello world".endsWith("hello"))") == false);
+  REQUIRE(ev(R"("hello".endsWith(""))") == true);
+  REQUIRE(ev(R"("".endsWith("x"))") == false);
+  REQUIRE(ev("(42).endsWith(\"x\")").is_null());
+}
+
+TEST_CASE("string toLowerCase()", "[string][methods]") {
+  REQUIRE(ev(R"("HELLO".toLowerCase())") == "hello");
+  REQUIRE(ev(R"("Hello World".toLowerCase())") == "hello world");
+  REQUIRE(ev(R"("already lower".toLowerCase())") == "already lower");
+  REQUIRE(ev(R"("".toLowerCase())") == "");
+  REQUIRE(ev("(42).toLowerCase()").is_null());
+}
+
+TEST_CASE("string toUpperCase()", "[string][methods]") {
+  REQUIRE(ev(R"("hello".toUpperCase())") == "HELLO");
+  REQUIRE(ev(R"("Hello World".toUpperCase())") == "HELLO WORLD");
+  REQUIRE(ev(R"("ALREADY UPPER".toUpperCase())") == "ALREADY UPPER");
+  REQUIRE(ev(R"("".toUpperCase())") == "");
+  REQUIRE(ev("(42).toUpperCase()").is_null());
+}
+
+TEST_CASE("string trim()", "[string][methods]") {
+  REQUIRE(ev(R"("  hello  ".trim())") == "hello");
+  REQUIRE(ev("\"\\t\\n hello \\n\\t\".trim()") == "hello");
+  REQUIRE(ev(R"("hello".trim())") == "hello");
+  REQUIRE(ev(R"("   ".trim())") == "");
+  REQUIRE(ev(R"("".trim())") == "");
+  REQUIRE(ev("(42).trim()").is_null());
+}
+
+TEST_CASE("string indexOf()", "[string][methods]") {
+  REQUIRE(ev(R"("hello world".indexOf("world"))") == 6);
+  REQUIRE(ev(R"("hello".indexOf("x"))") == -1);
+  REQUIRE(ev(R"("hello".indexOf(""))") == 0);
+  REQUIRE(ev(R"("abcabc".indexOf("bc"))") == 1);
+  REQUIRE(ev("(42).indexOf(\"x\")").is_null());
+}
+
+TEST_CASE("string replace()", "[string][methods]") {
+  REQUIRE(ev(R"("hello world".replace("world", "there"))") == "hello there");
+  REQUIRE(ev(R"("aaa".replace("a", "bb"))") == "bbaa");
+  REQUIRE(ev(R"("hello".replace("xyz", "abc"))") == "hello");
+  REQUIRE(ev(R"("".replace("", "x"))") == "x");
+  REQUIRE(ev("(42).replace(\"a\", \"b\")").is_null());
+}
+
+TEST_CASE("string substring()", "[string][methods]") {
+  REQUIRE(ev(R"("hello world".substring(6))") == "world");
+  REQUIRE(ev(R"("hello world".substring(0, 5))") == "hello");
+  REQUIRE(ev(R"("hello".substring(0, 0))") == "");
+  REQUIRE(ev(R"("hello".substring(10))") == "");
+  REQUIRE(ev(R"("hello".substring(-5))") == "hello");
+  REQUIRE(ev("(42).substring(0)").is_null());
+}
+
+TEST_CASE("string split()", "[string][methods]") {
+  json expected = json::array({"a", "b", "c"});
+  REQUIRE(ev(R"("a,b,c".split(","))") == expected);
+
+  json expected2 = json::array({"hello"});
+  REQUIRE(ev(R"("hello".split(","))") == expected2);
+
+  json expected3 = json::array({"", ""});
+  REQUIRE(ev(R"(",".split(","))") == expected3);
+
+  json chars = json::array({"h", "i"});
+  REQUIRE(ev(R"("hi".split(""))") == chars);
+
+  REQUIRE(ev("(42).split(\",\")").is_null());
+}
+
+// --- TASK 6: Object Introspection ---
+
+TEST_CASE("object keys()", "[object][methods]") {
+  json ctx = {{"obj", {{"a", 1}, {"b", 2}}}};
+  json result = ev("@obj.keys()", ctx);
+  REQUIRE(result.is_array());
+  REQUIRE(result.size() == 2);
+  REQUIRE(std::find(result.begin(), result.end(), "a") != result.end());
+  REQUIRE(std::find(result.begin(), result.end(), "b") != result.end());
+
+  json empty_ctx = {{"obj", json::object()}};
+  REQUIRE(ev("@obj.keys()", empty_ctx) == json::array());
+
+  REQUIRE(ev("(42).keys()").is_null());
+  REQUIRE(ev(R"("hello".keys())").is_null());
+}
+
+TEST_CASE("object values()", "[object][methods]") {
+  json ctx = {{"obj", {{"a", 1}, {"b", 2}}}};
+  json result = ev("@obj.values()", ctx);
+  REQUIRE(result.is_array());
+  REQUIRE(result.size() == 2);
+  REQUIRE(std::find(result.begin(), result.end(), 1) != result.end());
+  REQUIRE(std::find(result.begin(), result.end(), 2) != result.end());
+
+  json empty_ctx = {{"obj", json::object()}};
+  REQUIRE(ev("@obj.values()", empty_ctx) == json::array());
+
+  REQUIRE(ev("(42).values()").is_null());
+}
+
+TEST_CASE("test() accepts new string methods", "[syntax][test]") {
+  require_test_ok(R"(@x.contains("y"))");
+  require_test_ok(R"(@x.startsWith("y"))");
+  require_test_ok(R"(@x.endsWith("y"))");
+  require_test_ok("@x.toLowerCase()");
+  require_test_ok("@x.toUpperCase()");
+  require_test_ok("@x.trim()");
+  require_test_ok(R"(@x.indexOf("y"))");
+  require_test_ok(R"(@x.replace("a", "b"))");
+  require_test_ok("@x.substring(0)");
+  require_test_ok("@x.substring(0, 5)");
+  require_test_ok(R"(@x.split(","))");
+  require_test_ok("@x.keys()");
+  require_test_ok("@x.values()");
+}
+
+TEST_CASE("test() rejects wrong arg counts for new methods", "[syntax][test]") {
+  require_test_fail("@x.contains()");
+  require_test_fail(R"(@x.contains("a", "b"))");
+  require_test_fail("@x.toLowerCase(1)");
+  require_test_fail("@x.trim(1)");
+  require_test_fail("@x.keys(1)");
+  require_test_fail("@x.values(1)");
+  require_test_fail("@x.replace(\"a\")");
+  require_test_fail("@x.substring()");
+  require_test_fail("@x.substring(1, 2, 3)");
+}
