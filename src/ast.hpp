@@ -11,6 +11,7 @@ namespace mbs::ast {
         Sub,
         Mul,
         Div,
+        Mod,
         Pow,
         Eq,
         Ne,
@@ -20,6 +21,7 @@ namespace mbs::ast {
         Ge,
         And,
         Or,
+        NullCoalesce,
     };
 
     enum class UnOp { Not, Neg };

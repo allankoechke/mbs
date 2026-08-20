@@ -27,7 +27,17 @@ class Parser {
 
   std::unique_ptr<ast::Expr> parseExpr() {
     ParseDepthGuard guard(depth_, *this);
-    return parseOr();
+    return parseNullCoalesce();
+  }
+
+  std::unique_ptr<ast::Expr> parseNullCoalesce() {
+    auto left = parseOr();
+    while (peek().kind == TokenKind::QuestionQuestion) {
+      consume();
+      auto right = parseOr();
+      left = makeBinary(ast::BinOp::NullCoalesce, std::move(left), std::move(right));
+    }
+    return left;
   }
 
   void expectEnd() {
@@ -172,6 +182,10 @@ class Parser {
         consume();
         auto right = parsePower();
         left = makeBinary(ast::BinOp::Div, std::move(left), std::move(right));
+      } else if (peek().kind == TokenKind::Percent) {
+        consume();
+        auto right = parsePower();
+        left = makeBinary(ast::BinOp::Mod, std::move(left), std::move(right));
       } else {
         break;
       }

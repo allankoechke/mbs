@@ -263,6 +263,13 @@ Token Lexer::next() {
         return makeToken(TokenKind::Colon, 1);
       case '.':
         return makeToken(TokenKind::Dot, 1);
+      case '%':
+        return makeToken(TokenKind::Percent, 1);
+      case '?':
+        if (peek(1) == '?') {
+          return makeToken(TokenKind::QuestionQuestion, 2);
+        }
+        return makeToken(TokenKind::Question, 1);
       case '!':
         if (peek(1) == '=') {
           return makeToken(TokenKind::Ne, 2);

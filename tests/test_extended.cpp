@@ -294,9 +294,11 @@ TEST_CASE("eval_val returns EvalErr on parse failure", "[syntax][eval]") {
   require_eval_err("   ");
 }
 
-TEST_CASE("string indexing is unsupported (null)", "[diff][cparse]") {
-  // cparse: 'foobar'[0] == 'f' — mbs has no string[] yet
-  REQUIRE(ev("'foobar'[0]", json::object()).is_null());
+TEST_CASE("string character indexing", "[ops][string]") {
+  REQUIRE(ev("'foobar'[0]", json::object()) == "f");
+  REQUIRE(ev("'foobar'[5]", json::object()) == "r");
+  REQUIRE(ev("'foobar'[-1]", json::object()) == "r");
+  REQUIRE(ev("'foobar'[6]", json::object()).is_null());
 }
 
 TEST_CASE("comparison string ordering", "[ops]") {
@@ -316,4 +318,58 @@ TEST_CASE("or short-circuit skips rhs", "[eval]") {
 TEST_CASE("nested logical and comparison", "[eval]") {
   const json v = cparse_style_context();
   REQUIRE(ev("@emap.a < @emap.b && @map.key2 == 10", v) == true);
+}
+
+// ─── TASK 5: Quick-Win Features ──────────────────────────────────────
+
+TEST_CASE("modulo operator", "[ops][modulo]") {
+  REQUIRE(ev("7 % 3") == 1.0);
+  REQUIRE(ev("10 % 5") == 0.0);
+  REQUIRE(ev("7.5 % 2") == 1.5);
+  REQUIRE(ev("7 % 0").is_null());
+  REQUIRE(ev("'a' % 2").is_null());
+  REQUIRE(ev("-7 % 3") == -1.0);
+}
+
+TEST_CASE("negative array indexing", "[ops][index]") {
+  json ctx = {{"arr", json::array({10, 20, 30, 40})}};
+  REQUIRE(ev("@arr[-1]", ctx) == 40);
+  REQUIRE(ev("@arr[-2]", ctx) == 30);
+  REQUIRE(ev("@arr[-4]", ctx) == 10);
+  REQUIRE(ev("@arr[-5]", ctx).is_null());
+  REQUIRE(ev("[1,2,3][-1]") == 3);
+}
+
+TEST_CASE(".type() method", "[ops][type]") {
+  REQUIRE(ev("(42).type()") == "number");
+  REQUIRE(ev("(3.14).type()") == "number");
+  REQUIRE(ev("\"hello\".type()") == "string");
+  REQUIRE(ev("true.type()") == "boolean");
+  REQUIRE(ev("false.type()") == "boolean");
+  REQUIRE(ev("null.type()") == "null");
+  REQUIRE(ev("[1,2].type()") == "array");
+  REQUIRE(ev("{a:1}.type()") == "object");
+}
+
+TEST_CASE("null-coalescing operator", "[ops][nullcoalesce]") {
+  REQUIRE(ev("null ?? \"default\"") == "default");
+  REQUIRE(ev("\"val\" ?? \"default\"") == "val");
+  REQUIRE(ev("0 ?? \"default\"") == 0);
+  REQUIRE(ev("false ?? \"default\"") == false);
+  REQUIRE(ev("\"\" ?? \"default\"") == "");
+  json ctx = {{"x", nullptr}};
+  REQUIRE(ev("@x ?? 42", ctx) == 42);
+  REQUIRE(ev("@missing ?? \"fallback\"", json::object()) == "fallback");
+  REQUIRE(ev("null ?? null ?? 3") == 3);
+}
+
+TEST_CASE("test() accepts .type() method", "[syntax][test]") {
+  auto t = test("@x.type()");
+  INFO("error: " << t.error);
+  REQUIRE(t.ok);
+}
+
+TEST_CASE("test() rejects .type() with args", "[syntax][test]") {
+  auto t = test("@x.type(1)");
+  REQUIRE_FALSE(t.ok);
 }

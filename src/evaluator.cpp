@@ -155,6 +155,18 @@ nlohmann::json call_method(const nlohmann::json& v, const std::string& name,
     }
     return builtin_len(v);
   }
+  if (name == "type") {
+    if (args.size() != 0U) {
+      return nullptr;
+    }
+    if (v.is_null()) return std::string("null");
+    if (v.is_boolean()) return std::string("boolean");
+    if (v.is_number()) return std::string("number");
+    if (v.is_string()) return std::string("string");
+    if (v.is_array()) return std::string("array");
+    if (v.is_object()) return std::string("object");
+    return nullptr;
+  }
   return nullptr;
 }
 
@@ -180,10 +192,30 @@ nlohmann::json index_access(const nlohmann::json& v, const nlohmann::json& key) 
   }
   if (v.is_array()) {
     std::int64_t i = 0;
-    if (!is_integral_number(key, &i) || i < 0 || static_cast<std::size_t>(i) >= v.size()) {
+    if (!is_integral_number(key, &i)) {
+      return nullptr;
+    }
+    if (i < 0) {
+      i = static_cast<std::int64_t>(v.size()) + i;
+    }
+    if (i < 0 || static_cast<std::size_t>(i) >= v.size()) {
       return nullptr;
     }
     return v[static_cast<nlohmann::json::size_type>(i)];
+  }
+  if (v.is_string()) {
+    std::int64_t i = 0;
+    if (!is_integral_number(key, &i)) {
+      return nullptr;
+    }
+    const std::string& s = v.get_ref<const std::string&>();
+    if (i < 0) {
+      i = static_cast<std::int64_t>(s.size()) + i;
+    }
+    if (i < 0 || static_cast<std::size_t>(i) >= s.size()) {
+      return nullptr;
+    }
+    return std::string(1, s[static_cast<std::size_t>(i)]);
   }
   if (v.is_object() && key.is_string()) {
     const std::string& k = key.get_ref<const std::string&>();
@@ -228,6 +260,12 @@ nlohmann::json eval_binary_shortcircuit(ast::BinOp op, const ast::Expr& expr, co
       return true;
     }
     return nlohmann::json(json_truthy(eval_expr(*expr.right, context)));
+  }
+  if (op == ast::BinOp::NullCoalesce) {
+    if (!l.is_null()) {
+      return l;
+    }
+    return eval_expr(*expr.right, context);
   }
   nlohmann::json r = eval_expr(*expr.right, context);
   switch (op) {
@@ -311,6 +349,17 @@ nlohmann::json eval_binary_shortcircuit(ast::BinOp op, const ast::Expr& expr, co
           return nullptr;
         }
         double result = l.get<double>() / rd;
+        if (!std::isfinite(result)) return nullptr;
+        return result;
+      }
+      return nullptr;
+    case ast::BinOp::Mod:
+      if (l.is_number() && r.is_number()) {
+        double rd = r.get<double>();
+        if (rd == 0.0) {
+          return nullptr;
+        }
+        double result = std::fmod(l.get<double>(), rd);
         if (!std::isfinite(result)) return nullptr;
         return result;
       }
@@ -429,13 +478,13 @@ std::optional<std::string> semantic_check_impl(const ast::Expr& expr) {
       }
       for (const ast::Segment& seg : expr.segments) {
         if (seg.kind == ast::Segment::Kind::Method) {
-          if (seg.name != "has" && seg.name != "size" && seg.name != "len") {
+          if (seg.name != "has" && seg.name != "size" && seg.name != "len" && seg.name != "type") {
             return std::string("unknown method: ") + seg.name;
           }
           if (seg.name == "has" && seg.args.size() != 1U) {
             return std::string("has() expects 1 argument, got ") + std::to_string(seg.args.size());
           }
-          if ((seg.name == "size" || seg.name == "len") && seg.args.size() != 0U) {
+          if ((seg.name == "size" || seg.name == "len" || seg.name == "type") && seg.args.size() != 0U) {
             return seg.name + "() expects no arguments";
           }
           for (const auto& a : seg.args) {
