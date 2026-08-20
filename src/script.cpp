@@ -7,8 +7,11 @@
 
 namespace mbs {
 
-TestResult test(std::string_view source) {
+TestResult test(std::string_view source, std::size_t max_source_length) {
   try {
+    if (max_source_length > 0 && source.size() > max_source_length) {
+      return TestResult{false, "source exceeds maximum length", std::nullopt};
+    }
     const auto ast = parse(source);
     if (const auto err = semantic_check(*ast); err.has_value()) {
       return TestResult{false, *err, std::nullopt};
@@ -22,8 +25,12 @@ TestResult test(std::string_view source) {
   }
 }
 
-EvalValueResult eval_val(const std::string_view source, const nlohmann::json& context) {
+EvalValueResult eval_val(const std::string_view source, const nlohmann::json& context,
+                         std::size_t max_source_length) {
   try {
+    if (max_source_length > 0 && source.size() > max_source_length) {
+      return EvalErr{"source exceeds maximum length", std::nullopt};
+    }
     const auto ast = parse(source);
     if (const auto err = semantic_check(*ast); err.has_value()) {
       return EvalErr{*err, std::nullopt};
@@ -37,8 +44,9 @@ EvalValueResult eval_val(const std::string_view source, const nlohmann::json& co
   }
 }
 
-EvalBoolResult eval_true(const std::string_view source, const nlohmann::json& context) {
-  const auto r = eval_val(source, context);
+EvalBoolResult eval_true(const std::string_view source, const nlohmann::json& context,
+                         std::size_t max_source_length) {
+  const auto r = eval_val(source, context, max_source_length);
 
   // Check if it resulted in an error
   if (std::holds_alternative<EvalErr>(r)) {

@@ -38,7 +38,7 @@ bool is_integral_number(const nlohmann::json& j, std::int64_t* out) {
     return false;
   }
   if (intpart < static_cast<double>(std::numeric_limits<std::int64_t>::min()) ||
-      intpart > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+      intpart >= static_cast<double>(std::numeric_limits<std::int64_t>::max()) + 1.0) {
     return false;
   }
   *out = static_cast<std::int64_t>(intpart);
@@ -269,20 +269,28 @@ nlohmann::json eval_binary_shortcircuit(ast::BinOp op, const ast::Expr& expr, co
       return nullptr;
     case ast::BinOp::Add:
       if (l.is_number() && r.is_number()) {
-        return l.get<double>() + r.get<double>();
+        double result = l.get<double>() + r.get<double>();
+        if (!std::isfinite(result)) return nullptr;
+        return result;
       }
       if (l.is_string() && r.is_string()) {
-        return l.get_ref<const std::string&>() + r.get_ref<const std::string&>();
+        std::string result = l.get_ref<const std::string&>() + r.get_ref<const std::string&>();
+        if (result.size() > MAX_STRING_SIZE) return nullptr;
+        return result;
       }
       return nullptr;
     case ast::BinOp::Sub:
       if (l.is_number() && r.is_number()) {
-        return l.get<double>() - r.get<double>();
+        double result = l.get<double>() - r.get<double>();
+        if (!std::isfinite(result)) return nullptr;
+        return result;
       }
       return nullptr;
     case ast::BinOp::Mul: {
       if (l.is_number() && r.is_number()) {
-        return l.get<double>() * r.get<double>();
+        double result = l.get<double>() * r.get<double>();
+        if (!std::isfinite(result)) return nullptr;
+        return result;
       }
       if (l.is_string() && r.is_number()) {
         auto n = repeat_count(r);
@@ -302,12 +310,16 @@ nlohmann::json eval_binary_shortcircuit(ast::BinOp op, const ast::Expr& expr, co
         if (rd == 0.0) {
           return nullptr;
         }
-        return l.get<double>() / rd;
+        double result = l.get<double>() / rd;
+        if (!std::isfinite(result)) return nullptr;
+        return result;
       }
       return nullptr;
     case ast::BinOp::Pow:
       if (l.is_number() && r.is_number()) {
-        return std::pow(l.get<double>(), r.get<double>());
+        double result = std::pow(l.get<double>(), r.get<double>());
+        if (!std::isfinite(result)) return nullptr;
+        return result;
       }
       return nullptr;
     default:
@@ -362,7 +374,9 @@ nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context) {
         if (!c.is_number()) {
           return nullptr;
         }
-        return -c.get<double>();
+        double result = -c.get<double>();
+        if (!std::isfinite(result)) return nullptr;
+        return result;
       }
       return nullptr;
     }

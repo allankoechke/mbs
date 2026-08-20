@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 
 namespace mbs {
 
@@ -77,7 +78,14 @@ Token Lexer::lexNumber() {
     }
   }
   const std::string_view numText = src_.substr(begin, pos_ - begin);
-  const double v = std::stod(std::string(numText));
+  double v = 0;
+  try {
+    v = std::stod(std::string(numText));
+  } catch (const std::out_of_range&) {
+    throw std::runtime_error(
+        "number literal out of range at line " + std::to_string(start.line) +
+        " column " + std::to_string(start.column));
+  }
   Token t{TokenKind::Number, numText, v, {}, start};
   return t;
 }

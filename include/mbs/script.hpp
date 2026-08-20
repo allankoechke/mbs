@@ -19,7 +19,7 @@ namespace mbs {
     };
 
     /// Lex + parse + static checks (unknown methods / bad arity).
-    TestResult test(std::string_view source);
+    TestResult test(std::string_view source, std::size_t max_source_length = 0);
 
     struct EvalOk {
         nlohmann::json value;
@@ -32,7 +32,8 @@ namespace mbs {
 
     using EvalValueResult = std::variant<EvalOk, EvalErr>;
 
-    EvalValueResult eval_val(std::string_view source, const nlohmann::json &context);
+    EvalValueResult eval_val(std::string_view source, const nlohmann::json &context,
+                             std::size_t max_source_length = 0);
 
     struct EvalBoolResult {
         bool ok{false};
@@ -41,5 +42,6 @@ namespace mbs {
         std::optional<SourceLocation> loc;
     };
 
-    EvalBoolResult eval_true(std::string_view source, const nlohmann::json &context);
+    EvalBoolResult eval_true(std::string_view source, const nlohmann::json &context,
+                             std::size_t max_source_length = 0);
 } // namespace mbs

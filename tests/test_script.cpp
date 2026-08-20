@@ -165,3 +165,76 @@ TEST_CASE("moderate string repeat still works", "[security]") {
   REQUIRE(std::holds_alternative<EvalOk>(r));
   REQUIRE(std::get<EvalOk>(r).value.get<std::string>().size() == 200);
 }
+
+TEST_CASE("NaN/Infinity from arithmetic returns null (S4)", "[security]") {
+  SECTION("0 ^ -1 is Inf -> null") {
+    auto r = eval_val(R"(0 ^ -1)", json::object());
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value.is_null());
+  }
+  SECTION("(-1) ^ 0.5 is NaN -> null") {
+    auto r = eval_val(R"((-1) ^ 0.5)", json::object());
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value.is_null());
+  }
+  SECTION("1e308 + 1e308 is Inf -> null") {
+    json ctx = {{"big", 1e308}};
+    auto r = eval_val(R"(@big + @big)", ctx);
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value.is_null());
+  }
+  SECTION("1e308 * 2 is Inf -> null") {
+    json ctx = {{"big", 1e308}};
+    auto r = eval_val(R"(@big * 2)", ctx);
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value.is_null());
+  }
+  SECTION("subtraction overflow -> null") {
+    json ctx = {{"big", 1e308}, {"negbig", -1e308}};
+    auto r = eval_val(R"(@negbig - @big)", ctx);
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value.is_null());
+  }
+}
+
+TEST_CASE("string concatenation exceeding MAX_STRING_SIZE returns null (S6)", "[security]") {
+  std::string big(600000, 'a');
+  json ctx = {{"s1", big}, {"s2", big}};
+  auto r = eval_val(R"(@s1 + @s2)", ctx);
+  REQUIRE(std::holds_alternative<EvalOk>(r));
+  REQUIRE(std::get<EvalOk>(r).value.is_null());
+}
+
+TEST_CASE("max_source_length rejects oversized input (S7)", "[security]") {
+  SECTION("eval_val rejects long source") {
+    auto r = eval_val("1 + 2", json::object(), 3);
+    REQUIRE(std::holds_alternative<EvalErr>(r));
+    REQUIRE(std::get<EvalErr>(r).error.find("exceeds maximum length") != std::string::npos);
+  }
+  SECTION("eval_val accepts source within limit") {
+    auto r = eval_val("1 + 2", json::object(), 100);
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value == 3.0);
+  }
+  SECTION("eval_true rejects long source") {
+    auto r = eval_true("true", json::object(), 2);
+    REQUIRE_FALSE(r.ok);
+    REQUIRE(r.error.find("exceeds maximum length") != std::string::npos);
+  }
+  SECTION("test rejects long source") {
+    auto t = test("1 + 2", 3);
+    REQUIRE_FALSE(t.ok);
+    REQUIRE(t.error.find("exceeds maximum length") != std::string::npos);
+  }
+  SECTION("zero max_source_length means unlimited") {
+    auto r = eval_val("1 + 2", json::object(), 0);
+    REQUIRE(std::holds_alternative<EvalOk>(r));
+    REQUIRE(std::get<EvalOk>(r).value == 3.0);
+  }
+}
+
+TEST_CASE("out-of-range number literal gives descriptive error (S8)", "[security]") {
+  auto r = eval_val("1e99999", json::object());
+  REQUIRE(std::holds_alternative<EvalErr>(r));
+  REQUIRE(std::get<EvalErr>(r).error.find("out of range") != std::string::npos);
+}
