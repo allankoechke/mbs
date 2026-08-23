@@ -3,10 +3,13 @@
 #include "ast.hpp"
 
 #include <nlohmann/json.hpp>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace mbs {
 
@@ -17,10 +20,18 @@ struct EvalError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-/// Error message if invalid, else empty.
+using FunctionDef = std::function<nlohmann::json(
+    const nlohmann::json& target,
+    const std::vector<nlohmann::json>& args)>;
+
+using FunctionRegistry = std::unordered_map<std::string, FunctionDef>;
+
 std::optional<std::string> semantic_check(const ast::Expr& expr);
+std::optional<std::string> semantic_check(const ast::Expr& expr, const FunctionRegistry& funcs);
 
 nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context);
+nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context,
+                         const FunctionRegistry& funcs);
 
 bool json_truthy(const nlohmann::json& j);
 

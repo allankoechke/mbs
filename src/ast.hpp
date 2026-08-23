@@ -11,6 +11,7 @@ namespace mbs::ast {
         Sub,
         Mul,
         Div,
+        Mod,
         Pow,
         Eq,
         Ne,
@@ -20,6 +21,8 @@ namespace mbs::ast {
         Ge,
         And,
         Or,
+        NullCoalesce,
+        In,
     };
 
     enum class UnOp { Not, Neg };
@@ -35,7 +38,7 @@ namespace mbs::ast {
     };
 
     struct Expr {
-        enum class Kind { Literal, Unary, Binary, Chain, Array, Object, ContextVar } kind;
+        enum class Kind { Literal, Unary, Binary, Ternary, Chain, Array, Object, ContextVar } kind{Kind::Literal};
 
         nlohmann::json literal; // Literal
         std::string ctxName; // ContextVar: name after @
@@ -46,6 +49,8 @@ namespace mbs::ast {
         BinOp binOp{};
         std::unique_ptr<Expr> left;
         std::unique_ptr<Expr> right; // Binary
+
+        std::unique_ptr<Expr> elseExpr; // Ternary (condition=left, then=right, else=elseExpr)
 
         std::unique_ptr<Expr> chainBase;
         std::vector<Segment> segments; // Chain

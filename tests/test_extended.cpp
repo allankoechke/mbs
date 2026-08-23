@@ -294,9 +294,11 @@ TEST_CASE("eval_val returns EvalErr on parse failure", "[syntax][eval]") {
   require_eval_err("   ");
 }
 
-TEST_CASE("string indexing is unsupported (null)", "[diff][cparse]") {
-  // cparse: 'foobar'[0] == 'f' — mbs has no string[] yet
-  REQUIRE(ev("'foobar'[0]", json::object()).is_null());
+TEST_CASE("string character indexing", "[ops][string]") {
+  REQUIRE(ev("'foobar'[0]", json::object()) == "f");
+  REQUIRE(ev("'foobar'[5]", json::object()) == "r");
+  REQUIRE(ev("'foobar'[-1]", json::object()) == "r");
+  REQUIRE(ev("'foobar'[6]", json::object()).is_null());
 }
 
 TEST_CASE("comparison string ordering", "[ops]") {
@@ -316,4 +318,307 @@ TEST_CASE("or short-circuit skips rhs", "[eval]") {
 TEST_CASE("nested logical and comparison", "[eval]") {
   const json v = cparse_style_context();
   REQUIRE(ev("@emap.a < @emap.b && @map.key2 == 10", v) == true);
+}
+
+// ─── TASK 5: Quick-Win Features ──────────────────────────────────────
+
+TEST_CASE("modulo operator", "[ops][modulo]") {
+  REQUIRE(ev("7 % 3") == 1.0);
+  REQUIRE(ev("10 % 5") == 0.0);
+  REQUIRE(ev("7.5 % 2") == 1.5);
+  REQUIRE(ev("7 % 0").is_null());
+  REQUIRE(ev("'a' % 2").is_null());
+  REQUIRE(ev("-7 % 3") == -1.0);
+}
+
+TEST_CASE("negative array indexing", "[ops][index]") {
+  json ctx = {{"arr", json::array({10, 20, 30, 40})}};
+  REQUIRE(ev("@arr[-1]", ctx) == 40);
+  REQUIRE(ev("@arr[-2]", ctx) == 30);
+  REQUIRE(ev("@arr[-4]", ctx) == 10);
+  REQUIRE(ev("@arr[-5]", ctx).is_null());
+  REQUIRE(ev("[1,2,3][-1]") == 3);
+}
+
+TEST_CASE(".type() method", "[ops][type]") {
+  REQUIRE(ev("(42).type()") == "number");
+  REQUIRE(ev("(3.14).type()") == "number");
+  REQUIRE(ev("\"hello\".type()") == "string");
+  REQUIRE(ev("true.type()") == "boolean");
+  REQUIRE(ev("false.type()") == "boolean");
+  REQUIRE(ev("null.type()") == "null");
+  REQUIRE(ev("[1,2].type()") == "array");
+  REQUIRE(ev("{a:1}.type()") == "object");
+}
+
+TEST_CASE("null-coalescing operator", "[ops][nullcoalesce]") {
+  REQUIRE(ev("null ?? \"default\"") == "default");
+  REQUIRE(ev("\"val\" ?? \"default\"") == "val");
+  REQUIRE(ev("0 ?? \"default\"") == 0);
+  REQUIRE(ev("false ?? \"default\"") == false);
+  REQUIRE(ev("\"\" ?? \"default\"") == "");
+  json ctx = {{"x", nullptr}};
+  REQUIRE(ev("@x ?? 42", ctx) == 42);
+  REQUIRE(ev("@missing ?? \"fallback\"", json::object()) == "fallback");
+  REQUIRE(ev("null ?? null ?? 3") == 3);
+}
+
+TEST_CASE("test() accepts .type() method", "[syntax][test]") {
+  auto t = test("@x.type()");
+  INFO("error: " << t.error);
+  REQUIRE(t.ok);
+}
+
+TEST_CASE("test() rejects .type() with args", "[syntax][test]") {
+  auto t = test("@x.type(1)");
+  REQUIRE_FALSE(t.ok);
+}
+
+// --- TASK 6: String Methods ---
+
+TEST_CASE("string contains()", "[string][methods]") {
+  REQUIRE(ev(R"("hello world".contains("world"))") == true);
+  REQUIRE(ev(R"("hello world".contains("xyz"))") == false);
+  REQUIRE(ev(R"("hello".contains(""))") == true);
+  REQUIRE(ev(R"("".contains(""))") == true);
+  REQUIRE(ev("(42).contains(\"x\")").is_null());
+}
+
+TEST_CASE("string startsWith()", "[string][methods]") {
+  REQUIRE(ev(R"("hello world".startsWith("hello"))") == true);
+  REQUIRE(ev(R"("hello world".startsWith("world"))") == false);
+  REQUIRE(ev(R"("hello".startsWith(""))") == true);
+  REQUIRE(ev(R"("".startsWith("x"))") == false);
+  REQUIRE(ev("(42).startsWith(\"x\")").is_null());
+}
+
+TEST_CASE("string endsWith()", "[string][methods]") {
+  REQUIRE(ev(R"("hello world".endsWith("world"))") == true);
+  REQUIRE(ev(R"("hello world".endsWith("hello"))") == false);
+  REQUIRE(ev(R"("hello".endsWith(""))") == true);
+  REQUIRE(ev(R"("".endsWith("x"))") == false);
+  REQUIRE(ev("(42).endsWith(\"x\")").is_null());
+}
+
+TEST_CASE("string toLowerCase()", "[string][methods]") {
+  REQUIRE(ev(R"("HELLO".toLowerCase())") == "hello");
+  REQUIRE(ev(R"("Hello World".toLowerCase())") == "hello world");
+  REQUIRE(ev(R"("already lower".toLowerCase())") == "already lower");
+  REQUIRE(ev(R"("".toLowerCase())") == "");
+  REQUIRE(ev("(42).toLowerCase()").is_null());
+}
+
+TEST_CASE("string toUpperCase()", "[string][methods]") {
+  REQUIRE(ev(R"("hello".toUpperCase())") == "HELLO");
+  REQUIRE(ev(R"("Hello World".toUpperCase())") == "HELLO WORLD");
+  REQUIRE(ev(R"("ALREADY UPPER".toUpperCase())") == "ALREADY UPPER");
+  REQUIRE(ev(R"("".toUpperCase())") == "");
+  REQUIRE(ev("(42).toUpperCase()").is_null());
+}
+
+TEST_CASE("string trim()", "[string][methods]") {
+  REQUIRE(ev(R"("  hello  ".trim())") == "hello");
+  REQUIRE(ev("\"\\t\\n hello \\n\\t\".trim()") == "hello");
+  REQUIRE(ev(R"("hello".trim())") == "hello");
+  REQUIRE(ev(R"("   ".trim())") == "");
+  REQUIRE(ev(R"("".trim())") == "");
+  REQUIRE(ev("(42).trim()").is_null());
+}
+
+TEST_CASE("string indexOf()", "[string][methods]") {
+  REQUIRE(ev(R"("hello world".indexOf("world"))") == 6);
+  REQUIRE(ev(R"("hello".indexOf("x"))") == -1);
+  REQUIRE(ev(R"("hello".indexOf(""))") == 0);
+  REQUIRE(ev(R"("abcabc".indexOf("bc"))") == 1);
+  REQUIRE(ev("(42).indexOf(\"x\")").is_null());
+}
+
+TEST_CASE("string replace()", "[string][methods]") {
+  REQUIRE(ev(R"("hello world".replace("world", "there"))") == "hello there");
+  REQUIRE(ev(R"("aaa".replace("a", "bb"))") == "bbaa");
+  REQUIRE(ev(R"("hello".replace("xyz", "abc"))") == "hello");
+  REQUIRE(ev(R"("".replace("", "x"))") == "x");
+  REQUIRE(ev("(42).replace(\"a\", \"b\")").is_null());
+}
+
+TEST_CASE("string substring()", "[string][methods]") {
+  REQUIRE(ev(R"("hello world".substring(6))") == "world");
+  REQUIRE(ev(R"("hello world".substring(0, 5))") == "hello");
+  REQUIRE(ev(R"("hello".substring(0, 0))") == "");
+  REQUIRE(ev(R"("hello".substring(10))") == "");
+  REQUIRE(ev(R"("hello".substring(-5))") == "hello");
+  REQUIRE(ev("(42).substring(0)").is_null());
+}
+
+TEST_CASE("string split()", "[string][methods]") {
+  json expected = json::array({"a", "b", "c"});
+  REQUIRE(ev(R"("a,b,c".split(","))") == expected);
+
+  json expected2 = json::array({"hello"});
+  REQUIRE(ev(R"("hello".split(","))") == expected2);
+
+  json expected3 = json::array({"", ""});
+  REQUIRE(ev(R"(",".split(","))") == expected3);
+
+  json chars = json::array({"h", "i"});
+  REQUIRE(ev(R"("hi".split(""))") == chars);
+
+  REQUIRE(ev("(42).split(\",\")").is_null());
+}
+
+// --- TASK 6: Object Introspection ---
+
+TEST_CASE("object keys()", "[object][methods]") {
+  json ctx = {{"obj", {{"a", 1}, {"b", 2}}}};
+  json result = ev("@obj.keys()", ctx);
+  REQUIRE(result.is_array());
+  REQUIRE(result.size() == 2);
+  REQUIRE(std::find(result.begin(), result.end(), "a") != result.end());
+  REQUIRE(std::find(result.begin(), result.end(), "b") != result.end());
+
+  json empty_ctx = {{"obj", json::object()}};
+  REQUIRE(ev("@obj.keys()", empty_ctx) == json::array());
+
+  REQUIRE(ev("(42).keys()").is_null());
+  REQUIRE(ev(R"("hello".keys())").is_null());
+}
+
+TEST_CASE("object values()", "[object][methods]") {
+  json ctx = {{"obj", {{"a", 1}, {"b", 2}}}};
+  json result = ev("@obj.values()", ctx);
+  REQUIRE(result.is_array());
+  REQUIRE(result.size() == 2);
+  REQUIRE(std::find(result.begin(), result.end(), 1) != result.end());
+  REQUIRE(std::find(result.begin(), result.end(), 2) != result.end());
+
+  json empty_ctx = {{"obj", json::object()}};
+  REQUIRE(ev("@obj.values()", empty_ctx) == json::array());
+
+  REQUIRE(ev("(42).values()").is_null());
+}
+
+TEST_CASE("test() accepts new string methods", "[syntax][test]") {
+  require_test_ok(R"(@x.contains("y"))");
+  require_test_ok(R"(@x.startsWith("y"))");
+  require_test_ok(R"(@x.endsWith("y"))");
+  require_test_ok("@x.toLowerCase()");
+  require_test_ok("@x.toUpperCase()");
+  require_test_ok("@x.trim()");
+  require_test_ok(R"(@x.indexOf("y"))");
+  require_test_ok(R"(@x.replace("a", "b"))");
+  require_test_ok("@x.substring(0)");
+  require_test_ok("@x.substring(0, 5)");
+  require_test_ok(R"(@x.split(","))");
+  require_test_ok("@x.keys()");
+  require_test_ok("@x.values()");
+}
+
+TEST_CASE("test() rejects wrong arg counts for new methods", "[syntax][test]") {
+  require_test_fail("@x.contains()");
+  require_test_fail(R"(@x.contains("a", "b"))");
+  require_test_fail("@x.toLowerCase(1)");
+  require_test_fail("@x.trim(1)");
+  require_test_fail("@x.keys(1)");
+  require_test_fail("@x.values(1)");
+  require_test_fail("@x.replace(\"a\")");
+  require_test_fail("@x.substring()");
+  require_test_fail("@x.substring(1, 2, 3)");
+}
+
+// --- TASK 7: Ternary Operator ---
+
+TEST_CASE("ternary operator basic", "[ternary]") {
+  REQUIRE(ev(R"(true ? "yes" : "no")") == "yes");
+  REQUIRE(ev(R"(false ? "yes" : "no")") == "no");
+  REQUIRE(ev("1 ? 10 : 20") == 10);
+  REQUIRE(ev("0 ? 10 : 20") == 20);
+  REQUIRE(ev("null ? 10 : 20") == 20);
+}
+
+TEST_CASE("ternary operator with context", "[ternary]") {
+  json ctx = {{"x", 5}, {"name", "Alice"}};
+  REQUIRE(ev("@x > 3 ? \"big\" : \"small\"", ctx) == "big");
+  REQUIRE(ev("@x < 3 ? \"big\" : \"small\"", ctx) == "small");
+  REQUIRE(ev(R"(@name == "Alice" ? "hi Alice" : "who?")", ctx) == "hi Alice");
+}
+
+TEST_CASE("ternary operator nested", "[ternary]") {
+  REQUIRE(ev("true ? true ? 1 : 2 : 3") == 1);
+  REQUIRE(ev("true ? false ? 1 : 2 : 3") == 2);
+  REQUIRE(ev("false ? 1 : true ? 2 : 3") == 2);
+  REQUIRE(ev("false ? 1 : false ? 2 : 3") == 3);
+}
+
+TEST_CASE("ternary operator lazy evaluation", "[ternary]") {
+  json ctx = {{"x", 0}};
+  REQUIRE(ev("@x == 0 ? 42 : 1 / @x", ctx) == 42);
+}
+
+TEST_CASE("ternary with complex expressions", "[ternary]") {
+  REQUIRE(ev("(1 + 1 == 2) ? 100 : 200") == 100);
+  json ctx = {{"arr", json::array({1, 2, 3})}};
+  REQUIRE(ev("@arr.size() > 0 ? @arr[0] : null", ctx) == 1);
+}
+
+TEST_CASE("ternary interacts with null coalescing", "[ternary]") {
+  REQUIRE(ev("true ? null ?? 42 : 0") == 42);
+  REQUIRE(ev("false ? 0 : null ?? 99") == 99);
+}
+
+TEST_CASE("test() validates ternary expressions", "[ternary][syntax]") {
+  require_test_ok("@x ? 1 : 2");
+  require_test_ok("true ? @x.size() : 0");
+}
+
+// --- TASK 7: in Operator ---
+
+TEST_CASE("in operator with arrays", "[in]") {
+  json ctx = {{"arr", json::array({1, 2, 3, "hello", true})}};
+  REQUIRE(ev("2 in @arr", ctx) == true);
+  REQUIRE(ev("5 in @arr", ctx) == false);
+  REQUIRE(ev(R"("hello" in @arr)", ctx) == true);
+  REQUIRE(ev(R"("world" in @arr)", ctx) == false);
+  REQUIRE(ev("true in @arr", ctx) == true);
+  REQUIRE(ev("false in @arr", ctx) == false);
+}
+
+TEST_CASE("in operator with objects", "[in]") {
+  json ctx = {{"obj", {{"a", 1}, {"b", 2}}}};
+  REQUIRE(ev(R"("a" in @obj)", ctx) == true);
+  REQUIRE(ev(R"("c" in @obj)", ctx) == false);
+  REQUIRE(ev(R"("b" in @obj)", ctx) == true);
+}
+
+TEST_CASE("in operator with non-string key on object", "[in]") {
+  json ctx = {{"obj", {{"a", 1}}}};
+  REQUIRE(ev("1 in @obj", ctx).is_null());
+}
+
+TEST_CASE("in operator with non-collection", "[in]") {
+  REQUIRE(ev("1 in 42").is_null());
+  REQUIRE(ev(R"(1 in "hello")").is_null());
+  REQUIRE(ev("1 in null").is_null());
+}
+
+TEST_CASE("in operator with inline literals", "[in]") {
+  REQUIRE(ev("1 in [1, 2, 3]") == true);
+  REQUIRE(ev("4 in [1, 2, 3]") == false);
+  REQUIRE(ev(R"("x" in {x: 1, y: 2})") == true);
+  REQUIRE(ev(R"("z" in {x: 1, y: 2})") == false);
+}
+
+TEST_CASE("in operator combined with other operators", "[in]") {
+  REQUIRE(ev("1 in [1, 2] && 3 in [3, 4]") == true);
+  REQUIRE(ev("1 in [1, 2] && 5 in [3, 4]") == false);
+  REQUIRE(ev("5 in [1, 2] || 3 in [3, 4]") == true);
+}
+
+TEST_CASE("in operator with ternary", "[in][ternary]") {
+  REQUIRE(ev(R"(2 in [1,2,3] ? "found" : "missing")") == "found");
+  REQUIRE(ev(R"(9 in [1,2,3] ? "found" : "missing")") == "missing");
+}
+
+TEST_CASE("test() validates in expressions", "[in][syntax]") {
+  require_test_ok("@x in @arr");
+  require_test_ok("1 in [1, 2, 3]");
 }

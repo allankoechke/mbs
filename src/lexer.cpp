@@ -1,8 +1,10 @@
 #include "lexer.hpp"
+#include "parser.hpp"
 
 #include <cctype>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 
 namespace mbs {
 
@@ -68,16 +70,30 @@ Token Lexer::lexNumber() {
     }
   }
   if (peek() == 'e' || peek() == 'E') {
+    const std::size_t saved_pos = pos_;
+    const std::size_t saved_line = line_;
+    const std::size_t saved_col = col_;
     advance(1);
     if (peek() == '+' || peek() == '-') {
       advance(1);
     }
-    while (std::isdigit(static_cast<unsigned char>(peek()))) {
-      advance(1);
+    if (!std::isdigit(static_cast<unsigned char>(peek()))) {
+      pos_ = saved_pos;
+      line_ = saved_line;
+      col_ = saved_col;
+    } else {
+      while (std::isdigit(static_cast<unsigned char>(peek()))) {
+        advance(1);
+      }
     }
   }
   const std::string_view numText = src_.substr(begin, pos_ - begin);
-  const double v = std::stod(std::string(numText));
+  double v = 0;
+  try {
+    v = std::stod(std::string(numText));
+  } catch (const std::out_of_range&) {
+    throw ParseError(start, "number literal out of range");
+  }
   Token t{TokenKind::Number, numText, v, {}, start};
   return t;
 }
@@ -130,7 +146,7 @@ Token Lexer::lexString(const char quote) {
   }
 
   if (peek() != quote) {
-    throw std::runtime_error("unterminated string");
+    throw ParseError(start, "unterminated string");
   }
 
   advance(1);  // closing quote
@@ -163,6 +179,10 @@ Token Lexer::lexIdentOrKeyword() {
 
   if (id == "null") {
     return Token{TokenKind::Null, id, 0, {}, start};
+  }
+
+  if (id == "in") {
+    return Token{TokenKind::In, id, 0, {}, start};
   }
 
   return Token{TokenKind::Ident, id, 0, {}, start};
@@ -202,16 +222,15 @@ Token Lexer::next() {
     if (c == '@') {
       advance(1);
       if (!std::isalpha(static_cast<unsigned char>(peek())) && peek() != '_') {
-        throw std::runtime_error("expected identifier after @");
+        throw ParseError(start, "expected identifier after @");
       }
 
       const Token id = lexIdentOrKeyword();
       if (id.kind != TokenKind::Ident) {
-        throw std::runtime_error("invalid token after @");
+        throw ParseError(start, "invalid token after @");
       }
 
       Token t{TokenKind::AtIdent, id.text, 0, {}, start};
-      t.text = id.text;
       return t;
     }
 
@@ -248,6 +267,13 @@ Token Lexer::next() {
         return makeToken(TokenKind::Colon, 1);
       case '.':
         return makeToken(TokenKind::Dot, 1);
+      case '%':
+        return makeToken(TokenKind::Percent, 1);
+      case '?':
+        if (peek(1) == '?') {
+          return makeToken(TokenKind::QuestionQuestion, 2);
+        }
+        return makeToken(TokenKind::Question, 1);
       case '!':
         if (peek(1) == '=') {
           return makeToken(TokenKind::Ne, 2);
@@ -257,7 +283,7 @@ Token Lexer::next() {
         if (peek(1) == '=') {
           return makeToken(TokenKind::EqEq, 2);
         }
-        throw std::runtime_error("unexpected '='");
+        throw ParseError(start, "unexpected '='");
       case '<':
         if (peek(1) == '=') {
           return makeToken(TokenKind::Le, 2);
@@ -272,14 +298,14 @@ Token Lexer::next() {
         if (peek(1) == '&') {
           return makeToken(TokenKind::AndAnd, 2);
         }
-        throw std::runtime_error("unexpected '&'");
+        throw ParseError(start, "unexpected '&'");
       case '|':
         if (peek(1) == '|') {
           return makeToken(TokenKind::OrOr, 2);
         }
-        throw std::runtime_error("unexpected '|'");
+        throw ParseError(start, "unexpected '|'");
       default:
-        throw std::runtime_error("unexpected character");
+        throw ParseError(start, "unexpected character");
     }
   }
 }

@@ -40,6 +40,10 @@ enum class TokenKind {
   Comma,
   Dot,
   Colon,
+  Percent,
+  QuestionQuestion,
+  Question,
+  In,
 };
 
 struct Token {

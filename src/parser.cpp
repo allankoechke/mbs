@@ -27,7 +27,34 @@ class Parser {
 
   std::unique_ptr<ast::Expr> parseExpr() {
     ParseDepthGuard guard(depth_, *this);
-    return parseOr();
+    return parseTernary();
+  }
+
+  std::unique_ptr<ast::Expr> parseTernary() {
+    auto cond = parseNullCoalesce();
+    if (peek().kind == TokenKind::Question) {
+      consume();
+      auto thenExpr = parseExpr();
+      expect(TokenKind::Colon, "':' in ternary expression");
+      auto elseExpr = parseExpr();
+      auto n = std::make_unique<ast::Expr>();
+      n->kind = ast::Expr::Kind::Ternary;
+      n->left = std::move(cond);
+      n->right = std::move(thenExpr);
+      n->elseExpr = std::move(elseExpr);
+      return n;
+    }
+    return cond;
+  }
+
+  std::unique_ptr<ast::Expr> parseNullCoalesce() {
+    auto left = parseOr();
+    while (peek().kind == TokenKind::QuestionQuestion) {
+      consume();
+      auto right = parseOr();
+      left = makeBinary(ast::BinOp::NullCoalesce, std::move(left), std::move(right));
+    }
+    return left;
   }
 
   void expectEnd() {
@@ -134,6 +161,9 @@ class Parser {
       } else if (peek().kind == TokenKind::Ge) {
         consume();
         op = ast::BinOp::Ge;
+      } else if (peek().kind == TokenKind::In) {
+        consume();
+        op = ast::BinOp::In;
       } else {
         break;
       }
@@ -172,6 +202,10 @@ class Parser {
         consume();
         auto right = parsePower();
         left = makeBinary(ast::BinOp::Div, std::move(left), std::move(right));
+      } else if (peek().kind == TokenKind::Percent) {
+        consume();
+        auto right = parsePower();
+        left = makeBinary(ast::BinOp::Mod, std::move(left), std::move(right));
       } else {
         break;
       }
@@ -323,6 +357,7 @@ class Parser {
       }
       case TokenKind::Ident:
         error("bare identifiers are not allowed; use @name for context variables");
+        break;
       case TokenKind::LParen: {
         consume();
         auto e = parseExpr();

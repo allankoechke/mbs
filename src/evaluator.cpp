@@ -1,17 +1,29 @@
 #include "evaluator.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace mbs {
 
 namespace {
 
 thread_local int t_eval_depth = 0;
+thread_local const FunctionRegistry* t_func_registry = nullptr;
+
+struct RegistryGuard {
+  const FunctionRegistry* prev;
+  explicit RegistryGuard(const FunctionRegistry* r) : prev(t_func_registry) { t_func_registry = r; }
+  ~RegistryGuard() { t_func_registry = prev; }
+  RegistryGuard(const RegistryGuard&) = delete;
+  RegistryGuard& operator=(const RegistryGuard&) = delete;
+};
 
 struct DepthGuard {
   DepthGuard() {
@@ -38,7 +50,7 @@ bool is_integral_number(const nlohmann::json& j, std::int64_t* out) {
     return false;
   }
   if (intpart < static_cast<double>(std::numeric_limits<std::int64_t>::min()) ||
-      intpart > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+      intpart >= static_cast<double>(std::numeric_limits<std::int64_t>::max()) + 1.0) {
     return false;
   }
   *out = static_cast<std::int64_t>(intpart);
@@ -79,7 +91,7 @@ nlohmann::json json_empty_prop(const nlohmann::json& v) {
     return false;
   }
   if (v.is_number()) {
-    return nullptr;
+    return false;
   }
   if (v.is_string()) {
     return v.get_ref<const std::string&>().empty();
@@ -155,6 +167,169 @@ nlohmann::json call_method(const nlohmann::json& v, const std::string& name,
     }
     return builtin_len(v);
   }
+  if (name == "type") {
+    if (args.size() != 0U) {
+      return nullptr;
+    }
+    if (v.is_null()) return std::string("null");
+    if (v.is_boolean()) return std::string("boolean");
+    if (v.is_number()) return std::string("number");
+    if (v.is_string()) return std::string("string");
+    if (v.is_array()) return std::string("array");
+    if (v.is_object()) return std::string("object");
+    return nullptr;
+  }
+  if (name == "contains") {
+    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
+      return nullptr;
+    }
+    const auto& s = v.get_ref<const std::string&>();
+    const auto& needle = args[0].get_ref<const std::string&>();
+    return s.find(needle) != std::string::npos;
+  }
+  if (name == "startsWith") {
+    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
+      return nullptr;
+    }
+    const auto& s = v.get_ref<const std::string&>();
+    const auto& prefix = args[0].get_ref<const std::string&>();
+    if (prefix.size() > s.size()) return false;
+    return s.compare(0, prefix.size(), prefix) == 0;
+  }
+  if (name == "endsWith") {
+    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
+      return nullptr;
+    }
+    const auto& s = v.get_ref<const std::string&>();
+    const auto& suffix = args[0].get_ref<const std::string&>();
+    if (suffix.size() > s.size()) return false;
+    return s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+  }
+  if (name == "toLowerCase") {
+    if (args.size() != 0U || !v.is_string()) {
+      return nullptr;
+    }
+    std::string result = v.get<std::string>();
+    std::transform(result.begin(), result.end(), result.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return result;
+  }
+  if (name == "toUpperCase") {
+    if (args.size() != 0U || !v.is_string()) {
+      return nullptr;
+    }
+    std::string result = v.get<std::string>();
+    std::transform(result.begin(), result.end(), result.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+    return result;
+  }
+  if (name == "trim") {
+    if (args.size() != 0U || !v.is_string()) {
+      return nullptr;
+    }
+    std::string result = v.get<std::string>();
+    auto start = std::find_if_not(result.begin(), result.end(),
+                                  [](unsigned char c) { return std::isspace(c); });
+    auto end = std::find_if_not(result.rbegin(), result.rend(),
+                                [](unsigned char c) { return std::isspace(c); }).base();
+    if (start >= end) return std::string();
+    return std::string(start, end);
+  }
+  if (name == "indexOf") {
+    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
+      return nullptr;
+    }
+    const auto& s = v.get_ref<const std::string&>();
+    const auto& needle = args[0].get_ref<const std::string&>();
+    auto pos = s.find(needle);
+    if (pos == std::string::npos) return static_cast<std::int64_t>(-1);
+    return static_cast<std::int64_t>(pos);
+  }
+  if (name == "replace") {
+    if (args.size() != 2U || !v.is_string() || !args[0].is_string() || !args[1].is_string()) {
+      return nullptr;
+    }
+    std::string result = v.get<std::string>();
+    const auto& from = args[0].get_ref<const std::string&>();
+    const auto& to = args[1].get_ref<const std::string&>();
+    auto pos = result.find(from);
+    if (pos != std::string::npos) {
+      result.replace(pos, from.size(), to);
+    }
+    return result;
+  }
+  if (name == "substring") {
+    if (!v.is_string()) {
+      return nullptr;
+    }
+    const auto& s = v.get_ref<const std::string&>();
+    if (args.size() == 1U) {
+      std::int64_t start = 0;
+      if (!is_integral_number(args[0], &start)) return nullptr;
+      if (start < 0) start = 0;
+      if (static_cast<std::size_t>(start) >= s.size()) return std::string();
+      return s.substr(static_cast<std::size_t>(start));
+    }
+    if (args.size() == 2U) {
+      std::int64_t start = 0;
+      std::int64_t length = 0;
+      if (!is_integral_number(args[0], &start)) return nullptr;
+      if (!is_integral_number(args[1], &length)) return nullptr;
+      if (start < 0) start = 0;
+      if (length < 0) return std::string();
+      if (static_cast<std::size_t>(start) >= s.size()) return std::string();
+      return s.substr(static_cast<std::size_t>(start), static_cast<std::size_t>(length));
+    }
+    return nullptr;
+  }
+  if (name == "split") {
+    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
+      return nullptr;
+    }
+    const auto& s = v.get_ref<const std::string&>();
+    const auto& delim = args[0].get_ref<const std::string&>();
+    nlohmann::json arr = nlohmann::json::array();
+    if (delim.empty()) {
+      for (char c : s) {
+        arr.push_back(std::string(1, c));
+      }
+      return arr;
+    }
+    std::size_t pos = 0;
+    std::size_t found = 0;
+    while ((found = s.find(delim, pos)) != std::string::npos) {
+      arr.push_back(s.substr(pos, found - pos));
+      pos = found + delim.size();
+    }
+    arr.push_back(s.substr(pos));
+    return arr;
+  }
+  if (name == "keys") {
+    if (args.size() != 0U || !v.is_object()) {
+      return nullptr;
+    }
+    nlohmann::json arr = nlohmann::json::array();
+    for (auto it = v.begin(); it != v.end(); ++it) {
+      arr.push_back(it.key());
+    }
+    return arr;
+  }
+  if (name == "values") {
+    if (args.size() != 0U || !v.is_object()) {
+      return nullptr;
+    }
+    nlohmann::json arr = nlohmann::json::array();
+    for (auto it = v.begin(); it != v.end(); ++it) {
+      arr.push_back(it.value());
+    }
+    return arr;
+  }
+  if (t_func_registry) {
+    auto it = t_func_registry->find(name);
+    if (it != t_func_registry->end()) {
+      return it->second(v, args);
+    }
+  }
   return nullptr;
 }
 
@@ -180,10 +355,30 @@ nlohmann::json index_access(const nlohmann::json& v, const nlohmann::json& key) 
   }
   if (v.is_array()) {
     std::int64_t i = 0;
-    if (!is_integral_number(key, &i) || i < 0 || static_cast<std::size_t>(i) >= v.size()) {
+    if (!is_integral_number(key, &i)) {
+      return nullptr;
+    }
+    if (i < 0) {
+      i = static_cast<std::int64_t>(v.size()) + i;
+    }
+    if (i < 0 || static_cast<std::size_t>(i) >= v.size()) {
       return nullptr;
     }
     return v[static_cast<nlohmann::json::size_type>(i)];
+  }
+  if (v.is_string()) {
+    std::int64_t i = 0;
+    if (!is_integral_number(key, &i)) {
+      return nullptr;
+    }
+    const std::string& s = v.get_ref<const std::string&>();
+    if (i < 0) {
+      i = static_cast<std::int64_t>(s.size()) + i;
+    }
+    if (i < 0 || static_cast<std::size_t>(i) >= s.size()) {
+      return nullptr;
+    }
+    return std::string(1, s[static_cast<std::size_t>(i)]);
   }
   if (v.is_object() && key.is_string()) {
     const std::string& k = key.get_ref<const std::string&>();
@@ -221,11 +416,17 @@ nlohmann::json eval_binary_shortcircuit(ast::BinOp op, const ast::Expr& expr, co
     if (!json_truthy(l)) {
       return false;
     }
-    return eval_expr(*expr.right, context);
+    return nlohmann::json(json_truthy(eval_expr(*expr.right, context)));
   }
   if (op == ast::BinOp::Or) {
     if (json_truthy(l)) {
       return true;
+    }
+    return nlohmann::json(json_truthy(eval_expr(*expr.right, context)));
+  }
+  if (op == ast::BinOp::NullCoalesce) {
+    if (!l.is_null()) {
+      return l;
     }
     return eval_expr(*expr.right, context);
   }
@@ -269,20 +470,28 @@ nlohmann::json eval_binary_shortcircuit(ast::BinOp op, const ast::Expr& expr, co
       return nullptr;
     case ast::BinOp::Add:
       if (l.is_number() && r.is_number()) {
-        return l.get<double>() + r.get<double>();
+        double result = l.get<double>() + r.get<double>();
+        if (!std::isfinite(result)) return nullptr;
+        return result;
       }
       if (l.is_string() && r.is_string()) {
-        return l.get_ref<const std::string&>() + r.get_ref<const std::string&>();
+        std::string result = l.get_ref<const std::string&>() + r.get_ref<const std::string&>();
+        if (result.size() > MAX_STRING_SIZE) return nullptr;
+        return result;
       }
       return nullptr;
     case ast::BinOp::Sub:
       if (l.is_number() && r.is_number()) {
-        return l.get<double>() - r.get<double>();
+        double result = l.get<double>() - r.get<double>();
+        if (!std::isfinite(result)) return nullptr;
+        return result;
       }
       return nullptr;
     case ast::BinOp::Mul: {
       if (l.is_number() && r.is_number()) {
-        return l.get<double>() * r.get<double>();
+        double result = l.get<double>() * r.get<double>();
+        if (!std::isfinite(result)) return nullptr;
+        return result;
       }
       if (l.is_string() && r.is_number()) {
         auto n = repeat_count(r);
@@ -302,12 +511,43 @@ nlohmann::json eval_binary_shortcircuit(ast::BinOp op, const ast::Expr& expr, co
         if (rd == 0.0) {
           return nullptr;
         }
-        return l.get<double>() / rd;
+        double result = l.get<double>() / rd;
+        if (!std::isfinite(result)) return nullptr;
+        return result;
+      }
+      return nullptr;
+    case ast::BinOp::Mod:
+      if (l.is_number() && r.is_number()) {
+        double rd = r.get<double>();
+        if (rd == 0.0) {
+          return nullptr;
+        }
+        double result = std::fmod(l.get<double>(), rd);
+        if (!std::isfinite(result)) return nullptr;
+        return result;
       }
       return nullptr;
     case ast::BinOp::Pow:
       if (l.is_number() && r.is_number()) {
-        return std::pow(l.get<double>(), r.get<double>());
+        double result = std::pow(l.get<double>(), r.get<double>());
+        if (!std::isfinite(result)) return nullptr;
+        return result;
+      }
+      return nullptr;
+    case ast::BinOp::In:
+      if (r.is_array()) {
+        for (const auto& el : r) {
+          if (el == l) {
+            return true;
+          }
+        }
+        return false;
+      }
+      if (r.is_object()) {
+        if (!l.is_string()) {
+          return nullptr;
+        }
+        return r.contains(l.get_ref<const std::string&>());
       }
       return nullptr;
     default:
@@ -362,15 +602,21 @@ nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context) {
         if (!c.is_number()) {
           return nullptr;
         }
-        return -c.get<double>();
+        double result = -c.get<double>();
+        if (!std::isfinite(result)) return nullptr;
+        return result;
       }
       return nullptr;
     }
     case ast::Expr::Kind::Binary:
-      if (expr.binOp == ast::BinOp::And || expr.binOp == ast::BinOp::Or) {
-        return eval_binary_shortcircuit(expr.binOp, expr, context);
-      }
       return eval_binary_shortcircuit(expr.binOp, expr, context);
+    case ast::Expr::Kind::Ternary: {
+      nlohmann::json cond = eval_expr(*expr.left, context);
+      if (json_truthy(cond)) {
+        return eval_expr(*expr.right, context);
+      }
+      return eval_expr(*expr.elseExpr, context);
+    }
     case ast::Expr::Kind::Chain:
       return eval_chain(expr, context);
     case ast::Expr::Kind::Array: {
@@ -394,54 +640,114 @@ nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context) {
 
 namespace {
 
-std::optional<std::string> semantic_check_impl(const ast::Expr& expr) {
+std::optional<std::string> semantic_check_impl(const ast::Expr& expr,
+                                               const FunctionRegistry* funcs) {
   switch (expr.kind) {
     case ast::Expr::Kind::Literal:
     case ast::Expr::Kind::ContextVar:
       return std::nullopt;
     case ast::Expr::Kind::Unary: {
-      return semantic_check_impl(*expr.child);
+      return semantic_check_impl(*expr.child, funcs);
     }
     case ast::Expr::Kind::Binary: {
-      auto a = semantic_check_impl(*expr.left);
+      auto a = semantic_check_impl(*expr.left, funcs);
       if (a.has_value()) {
         return a;
       }
-      return semantic_check_impl(*expr.right);
+      return semantic_check_impl(*expr.right, funcs);
+    }
+    case ast::Expr::Kind::Ternary: {
+      auto a = semantic_check_impl(*expr.left, funcs);
+      if (a.has_value()) return a;
+      auto b = semantic_check_impl(*expr.right, funcs);
+      if (b.has_value()) return b;
+      return semantic_check_impl(*expr.elseExpr, funcs);
     }
     case ast::Expr::Kind::Chain: {
       if (expr.chainBase) {
-        auto b = semantic_check_impl(*expr.chainBase);
+        auto b = semantic_check_impl(*expr.chainBase, funcs);
         if (b.has_value()) {
           return b;
         }
       }
       for (const ast::Segment& seg : expr.segments) {
         if (seg.kind == ast::Segment::Kind::Method) {
-          if (seg.name != "has" && seg.name != "size" && seg.name != "len") {
+          static const std::vector<std::string> zero_arg_methods = {
+            "size", "len", "type", "toLowerCase", "toUpperCase", "trim", "keys", "values"
+          };
+          static const std::vector<std::string> one_arg_methods = {
+            "has", "contains", "startsWith", "endsWith", "indexOf", "split"
+          };
+          static const std::vector<std::string> two_arg_methods = {
+            "replace"
+          };
+          static const std::vector<std::string> variable_arg_methods = {
+            "substring"
+          };
+          bool known = false;
+          for (const auto& m : zero_arg_methods) {
+            if (seg.name == m) {
+              known = true;
+              if (seg.args.size() != 0U) {
+                return seg.name + "() expects no arguments";
+              }
+              break;
+            }
+          }
+          if (!known) {
+            for (const auto& m : one_arg_methods) {
+              if (seg.name == m) {
+                known = true;
+                if (seg.args.size() != 1U) {
+                  return seg.name + "() expects 1 argument, got " + std::to_string(seg.args.size());
+                }
+                break;
+              }
+            }
+          }
+          if (!known) {
+            for (const auto& m : two_arg_methods) {
+              if (seg.name == m) {
+                known = true;
+                if (seg.args.size() != 2U) {
+                  return seg.name + "() expects 2 arguments, got " + std::to_string(seg.args.size());
+                }
+                break;
+              }
+            }
+          }
+          if (!known) {
+            for (const auto& m : variable_arg_methods) {
+              if (seg.name == m) {
+                known = true;
+                if (seg.args.size() < 1U || seg.args.size() > 2U) {
+                  return seg.name + "() expects 1 or 2 arguments, got " + std::to_string(seg.args.size());
+                }
+                break;
+              }
+            }
+          }
+          if (!known && funcs && funcs->count(seg.name)) {
+            known = true;
+          }
+          if (!known) {
             return std::string("unknown method: ") + seg.name;
           }
-          if (seg.name == "has" && seg.args.size() != 1U) {
-            return std::string("has() expects 1 argument, got ") + std::to_string(seg.args.size());
-          }
-          if ((seg.name == "size" || seg.name == "len") && seg.args.size() != 0U) {
-            return seg.name + "() expects no arguments";
-          }
           for (const auto& a : seg.args) {
-            auto e = semantic_check_impl(*a);
+            auto e = semantic_check_impl(*a, funcs);
             if (e.has_value()) {
               return e;
             }
           }
         } else if (seg.kind == ast::Segment::Kind::Index) {
-          return semantic_check_impl(*seg.indexExpr);
+          return semantic_check_impl(*seg.indexExpr, funcs);
         }
       }
       return std::nullopt;
     }
     case ast::Expr::Kind::Array: {
       for (const auto& el : expr.arrayElems) {
-        auto e = semantic_check_impl(*el);
+        auto e = semantic_check_impl(*el, funcs);
         if (e.has_value()) {
           return e;
         }
@@ -450,7 +756,7 @@ std::optional<std::string> semantic_check_impl(const ast::Expr& expr) {
     }
     case ast::Expr::Kind::Object: {
       for (const auto& p : expr.objectPairs) {
-        auto e = semantic_check_impl(*p.value);
+        auto e = semantic_check_impl(*p.value, funcs);
         if (e.has_value()) {
           return e;
         }
@@ -464,6 +770,18 @@ std::optional<std::string> semantic_check_impl(const ast::Expr& expr) {
 
 }  // namespace
 
-std::optional<std::string> semantic_check(const ast::Expr& expr) { return semantic_check_impl(expr); }
+std::optional<std::string> semantic_check(const ast::Expr& expr) {
+  return semantic_check_impl(expr, nullptr);
+}
+
+std::optional<std::string> semantic_check(const ast::Expr& expr, const FunctionRegistry& funcs) {
+  return semantic_check_impl(expr, &funcs);
+}
+
+nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context,
+                         const FunctionRegistry& funcs) {
+  RegistryGuard rg(&funcs);
+  return eval_expr(expr, context);
+}
 
 }  // namespace mbs
