@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(mbs VERSION 0.1.2 LANGUAGES CXX)
+project(mbs VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,7 +14,9 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(nlohmann_json)
 
 add_library(mbs STATIC
+  src/text.cpp
   src/lexer.cpp
+  src/builtins.cpp
   src/parser.cpp
   src/evaluator.cpp
   src/script.cpp
@@ -46,6 +48,7 @@ if(BUILD_TESTING)
   add_executable(mbs_tests
     tests/test_script.cpp
     tests/test_extended.cpp
+    tests/test_core.cpp
   )
   target_link_libraries(mbs_tests PRIVATE mbs Catch2::Catch2WithMain)
   include(CTest)

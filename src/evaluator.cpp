@@ -1,787 +1,530 @@
 #include "evaluator.hpp"
 
+#include "builtins.hpp"
+#include "parser.hpp"
+#include "text.hpp"
+
 #include <algorithm>
-#include <cctype>
 #include <cmath>
-#include <cstdint>
 #include <limits>
-#include <optional>
-#include <sstream>
-#include <string>
-#include <vector>
 
 namespace mbs {
 
+using ast::BinOp;
+using ast::Expr;
+using ast::Segment;
+using Kind = ast::Expr::Kind;
+
 namespace {
 
-thread_local int t_eval_depth = 0;
-thread_local const FunctionRegistry* t_func_registry = nullptr;
+const json& null_json() {
+  static const json n = nullptr;
+  return n;
+}
 
-struct RegistryGuard {
-  const FunctionRegistry* prev;
-  explicit RegistryGuard(const FunctionRegistry* r) : prev(t_func_registry) { t_func_registry = r; }
-  ~RegistryGuard() { t_func_registry = prev; }
-  RegistryGuard(const RegistryGuard&) = delete;
-  RegistryGuard& operator=(const RegistryGuard&) = delete;
-};
+const std::string& str(const json& j) { return j.get_ref<const std::string&>(); }
 
-struct DepthGuard {
-  DepthGuard() {
-    if (++t_eval_depth > MAX_EVAL_DEPTH) {
-      --t_eval_depth;
-      throw EvalError("evaluation depth exceeded (limit 512)");
-    }
-  }
-  ~DepthGuard() { --t_eval_depth; }
-  DepthGuard(const DepthGuard&) = delete;
-  DepthGuard& operator=(const DepthGuard&) = delete;
-};
+constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
 
-bool is_integral_number(const nlohmann::json& j, std::int64_t* out) {
-  if (!j.is_number()) {
+bool add_ovf(std::int64_t a, std::int64_t b, std::int64_t& r) {
+  if ((b > 0 && a > kMax - b) || (b < 0 && a < kMin - b)) return true;
+  r = a + b;
+  return false;
+}
+bool sub_ovf(std::int64_t a, std::int64_t b, std::int64_t& r) {
+  if ((b < 0 && a > kMax + b) || (b > 0 && a < kMin + b)) return true;
+  r = a - b;
+  return false;
+}
+bool mul_ovf(std::int64_t a, std::int64_t b, std::int64_t& r) {
+  if (a == 0 || b == 0) {
+    r = 0;
     return false;
   }
-  double d = j.get<double>();
-  if (std::isnan(d) || std::isinf(d)) {
-    return false;
-  }
-  double intpart = 0;
-  if (std::modf(d, &intpart) != 0.0) {
-    return false;
-  }
-  if (intpart < static_cast<double>(std::numeric_limits<std::int64_t>::min()) ||
-      intpart >= static_cast<double>(std::numeric_limits<std::int64_t>::max()) + 1.0) {
-    return false;
-  }
-  *out = static_cast<std::int64_t>(intpart);
-  return true;
-}
-
-std::optional<std::int64_t> repeat_count(const nlohmann::json& j) {
-  std::int64_t v = 0;
-  if (!is_integral_number(j, &v)) {
-    return std::nullopt;
-  }
-  return v;
-}
-
-nlohmann::json repeat_string(const std::string& s, std::int64_t c) {
-  if (c <= 0) {
-    return std::string();
-  }
-  if (s.empty()) {
-    return std::string();
-  }
-  if (c > 0 && s.size() > MAX_STRING_SIZE / static_cast<std::size_t>(c)) {
-    return nullptr;
-  }
-  std::string out;
-  out.reserve(s.size() * static_cast<std::size_t>(c));
-  for (std::int64_t i = 0; i < c; ++i) {
-    out += s;
-  }
-  return out;
-}
-
-nlohmann::json json_empty_prop(const nlohmann::json& v) {
-  if (v.is_null()) {
-    return true;
-  }
-  if (v.is_boolean()) {
-    return false;
-  }
-  if (v.is_number()) {
-    return false;
-  }
-  if (v.is_string()) {
-    return v.get_ref<const std::string&>().empty();
-  }
-  if (v.is_array()) {
-    return v.empty();
-  }
-  if (v.is_object()) {
-    return v.empty();
-  }
-  return nullptr;
-}
-
-nlohmann::json builtin_len(const nlohmann::json& v) {
-  if (v.is_string()) {
-    return static_cast<nlohmann::json::number_unsigned_t>(v.get_ref<const std::string&>().size());
-  }
-  if (v.is_array()) {
-    return static_cast<nlohmann::json::number_unsigned_t>(v.size());
-  }
-  if (v.is_number()) {
-    return v;
-  }
-  return nullptr;
-}
-
-nlohmann::json builtin_size(const nlohmann::json& v) {
-  if (v.is_object() || v.is_array()) {
-    return static_cast<nlohmann::json::number_unsigned_t>(v.size());
-  }
-  if (v.is_string()) {
-    return static_cast<nlohmann::json::number_unsigned_t>(v.get_ref<const std::string&>().size());
-  }
-  return nullptr;
-}
-
-nlohmann::json builtin_has(const nlohmann::json& v, const nlohmann::json& arg) {
-  if (v.is_object()) {
-    if (!arg.is_string()) {
-      return nullptr;
-    }
-    const std::string& k = arg.get_ref<const std::string&>();
-    return v.contains(k);
-  }
-  if (v.is_array()) {
-    for (const auto& el : v) {
-      if (el == arg) {
-        return true;
-      }
-    }
-    return false;
-  }
-  return nullptr;
-}
-
-nlohmann::json call_method(const nlohmann::json& v, const std::string& name,
-                           const std::vector<nlohmann::json>& args) {
-  if (name == "has") {
-    if (args.size() != 1U) {
-      return nullptr;
-    }
-    return builtin_has(v, args[0]);
-  }
-  if (name == "size") {
-    if (args.size() != 0U) {
-      return nullptr;
-    }
-    return builtin_size(v);
-  }
-  if (name == "len") {
-    if (args.size() != 0U) {
-      return nullptr;
-    }
-    return builtin_len(v);
-  }
-  if (name == "type") {
-    if (args.size() != 0U) {
-      return nullptr;
-    }
-    if (v.is_null()) return std::string("null");
-    if (v.is_boolean()) return std::string("boolean");
-    if (v.is_number()) return std::string("number");
-    if (v.is_string()) return std::string("string");
-    if (v.is_array()) return std::string("array");
-    if (v.is_object()) return std::string("object");
-    return nullptr;
-  }
-  if (name == "contains") {
-    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
-      return nullptr;
-    }
-    const auto& s = v.get_ref<const std::string&>();
-    const auto& needle = args[0].get_ref<const std::string&>();
-    return s.find(needle) != std::string::npos;
-  }
-  if (name == "startsWith") {
-    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
-      return nullptr;
-    }
-    const auto& s = v.get_ref<const std::string&>();
-    const auto& prefix = args[0].get_ref<const std::string&>();
-    if (prefix.size() > s.size()) return false;
-    return s.compare(0, prefix.size(), prefix) == 0;
-  }
-  if (name == "endsWith") {
-    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
-      return nullptr;
-    }
-    const auto& s = v.get_ref<const std::string&>();
-    const auto& suffix = args[0].get_ref<const std::string&>();
-    if (suffix.size() > s.size()) return false;
-    return s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
-  }
-  if (name == "toLowerCase") {
-    if (args.size() != 0U || !v.is_string()) {
-      return nullptr;
-    }
-    std::string result = v.get<std::string>();
-    std::transform(result.begin(), result.end(), result.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return result;
-  }
-  if (name == "toUpperCase") {
-    if (args.size() != 0U || !v.is_string()) {
-      return nullptr;
-    }
-    std::string result = v.get<std::string>();
-    std::transform(result.begin(), result.end(), result.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-    return result;
-  }
-  if (name == "trim") {
-    if (args.size() != 0U || !v.is_string()) {
-      return nullptr;
-    }
-    std::string result = v.get<std::string>();
-    auto start = std::find_if_not(result.begin(), result.end(),
-                                  [](unsigned char c) { return std::isspace(c); });
-    auto end = std::find_if_not(result.rbegin(), result.rend(),
-                                [](unsigned char c) { return std::isspace(c); }).base();
-    if (start >= end) return std::string();
-    return std::string(start, end);
-  }
-  if (name == "indexOf") {
-    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
-      return nullptr;
-    }
-    const auto& s = v.get_ref<const std::string&>();
-    const auto& needle = args[0].get_ref<const std::string&>();
-    auto pos = s.find(needle);
-    if (pos == std::string::npos) return static_cast<std::int64_t>(-1);
-    return static_cast<std::int64_t>(pos);
-  }
-  if (name == "replace") {
-    if (args.size() != 2U || !v.is_string() || !args[0].is_string() || !args[1].is_string()) {
-      return nullptr;
-    }
-    std::string result = v.get<std::string>();
-    const auto& from = args[0].get_ref<const std::string&>();
-    const auto& to = args[1].get_ref<const std::string&>();
-    auto pos = result.find(from);
-    if (pos != std::string::npos) {
-      result.replace(pos, from.size(), to);
-    }
-    return result;
-  }
-  if (name == "substring") {
-    if (!v.is_string()) {
-      return nullptr;
-    }
-    const auto& s = v.get_ref<const std::string&>();
-    if (args.size() == 1U) {
-      std::int64_t start = 0;
-      if (!is_integral_number(args[0], &start)) return nullptr;
-      if (start < 0) start = 0;
-      if (static_cast<std::size_t>(start) >= s.size()) return std::string();
-      return s.substr(static_cast<std::size_t>(start));
-    }
-    if (args.size() == 2U) {
-      std::int64_t start = 0;
-      std::int64_t length = 0;
-      if (!is_integral_number(args[0], &start)) return nullptr;
-      if (!is_integral_number(args[1], &length)) return nullptr;
-      if (start < 0) start = 0;
-      if (length < 0) return std::string();
-      if (static_cast<std::size_t>(start) >= s.size()) return std::string();
-      return s.substr(static_cast<std::size_t>(start), static_cast<std::size_t>(length));
-    }
-    return nullptr;
-  }
-  if (name == "split") {
-    if (args.size() != 1U || !v.is_string() || !args[0].is_string()) {
-      return nullptr;
-    }
-    const auto& s = v.get_ref<const std::string&>();
-    const auto& delim = args[0].get_ref<const std::string&>();
-    nlohmann::json arr = nlohmann::json::array();
-    if (delim.empty()) {
-      for (char c : s) {
-        arr.push_back(std::string(1, c));
-      }
-      return arr;
-    }
-    std::size_t pos = 0;
-    std::size_t found = 0;
-    while ((found = s.find(delim, pos)) != std::string::npos) {
-      arr.push_back(s.substr(pos, found - pos));
-      pos = found + delim.size();
-    }
-    arr.push_back(s.substr(pos));
-    return arr;
-  }
-  if (name == "keys") {
-    if (args.size() != 0U || !v.is_object()) {
-      return nullptr;
-    }
-    nlohmann::json arr = nlohmann::json::array();
-    for (auto it = v.begin(); it != v.end(); ++it) {
-      arr.push_back(it.key());
-    }
-    return arr;
-  }
-  if (name == "values") {
-    if (args.size() != 0U || !v.is_object()) {
-      return nullptr;
-    }
-    nlohmann::json arr = nlohmann::json::array();
-    for (auto it = v.begin(); it != v.end(); ++it) {
-      arr.push_back(it.value());
-    }
-    return arr;
-  }
-  if (t_func_registry) {
-    auto it = t_func_registry->find(name);
-    if (it != t_func_registry->end()) {
-      return it->second(v, args);
-    }
-  }
-  return nullptr;
-}
-
-nlohmann::json member_access(const nlohmann::json& v, const std::string& name) {
-  if (v.is_null()) {
-    return nullptr;
-  }
-  if (name == "empty") {
-    return json_empty_prop(v);
-  }
-  if (v.is_object()) {
-    if (!v.contains(name)) {
-      return nullptr;
-    }
-    return v.at(name);
-  }
-  return nullptr;
-}
-
-nlohmann::json index_access(const nlohmann::json& v, const nlohmann::json& key) {
-  if (v.is_null()) {
-    return nullptr;
-  }
-  if (v.is_array()) {
-    std::int64_t i = 0;
-    if (!is_integral_number(key, &i)) {
-      return nullptr;
-    }
-    if (i < 0) {
-      i = static_cast<std::int64_t>(v.size()) + i;
-    }
-    if (i < 0 || static_cast<std::size_t>(i) >= v.size()) {
-      return nullptr;
-    }
-    return v[static_cast<nlohmann::json::size_type>(i)];
-  }
-  if (v.is_string()) {
-    std::int64_t i = 0;
-    if (!is_integral_number(key, &i)) {
-      return nullptr;
-    }
-    const std::string& s = v.get_ref<const std::string&>();
-    if (i < 0) {
-      i = static_cast<std::int64_t>(s.size()) + i;
-    }
-    if (i < 0 || static_cast<std::size_t>(i) >= s.size()) {
-      return nullptr;
-    }
-    return std::string(1, s[static_cast<std::size_t>(i)]);
-  }
-  if (v.is_object() && key.is_string()) {
-    const std::string& k = key.get_ref<const std::string&>();
-    if (!v.contains(k)) {
-      return nullptr;
-    }
-    return v.at(k);
-  }
-  return nullptr;
-}
-
-nlohmann::json eval_chain(const ast::Expr& expr, const nlohmann::json& context) {
-  nlohmann::json v = eval_expr(*expr.chainBase, context);
-  for (const ast::Segment& seg : expr.segments) {
-    if (seg.kind == ast::Segment::Kind::Member) {
-      v = member_access(v, seg.name);
-    } else if (seg.kind == ast::Segment::Kind::Method) {
-      std::vector<nlohmann::json> args;
-      args.reserve(seg.args.size());
-      for (const auto& a : seg.args) {
-        args.push_back(eval_expr(*a, context));
-      }
-      v = call_method(v, seg.name, args);
-    } else if (seg.kind == ast::Segment::Kind::Index) {
-      nlohmann::json key = eval_expr(*seg.indexExpr, context);
-      v = index_access(v, key);
-    }
-  }
-  return v;
-}
-
-nlohmann::json eval_binary_shortcircuit(ast::BinOp op, const ast::Expr& expr, const nlohmann::json& context) {
-  nlohmann::json l = eval_expr(*expr.left, context);
-  if (op == ast::BinOp::And) {
-    if (!json_truthy(l)) {
-      return false;
-    }
-    return nlohmann::json(json_truthy(eval_expr(*expr.right, context)));
-  }
-  if (op == ast::BinOp::Or) {
-    if (json_truthy(l)) {
-      return true;
-    }
-    return nlohmann::json(json_truthy(eval_expr(*expr.right, context)));
-  }
-  if (op == ast::BinOp::NullCoalesce) {
-    if (!l.is_null()) {
-      return l;
-    }
-    return eval_expr(*expr.right, context);
-  }
-  nlohmann::json r = eval_expr(*expr.right, context);
-  switch (op) {
-    case ast::BinOp::Eq:
-      return l == r;
-    case ast::BinOp::Ne:
-      return l != r;
-    case ast::BinOp::Lt:
-      if (l.is_number() && r.is_number()) {
-        return l.get<double>() < r.get<double>();
-      }
-      if (l.is_string() && r.is_string()) {
-        return l.get_ref<const std::string&>() < r.get_ref<const std::string&>();
-      }
-      return nullptr;
-    case ast::BinOp::Le:
-      if (l.is_number() && r.is_number()) {
-        return l.get<double>() <= r.get<double>();
-      }
-      if (l.is_string() && r.is_string()) {
-        return l.get_ref<const std::string&>() <= r.get_ref<const std::string&>();
-      }
-      return nullptr;
-    case ast::BinOp::Gt:
-      if (l.is_number() && r.is_number()) {
-        return l.get<double>() > r.get<double>();
-      }
-      if (l.is_string() && r.is_string()) {
-        return l.get_ref<const std::string&>() > r.get_ref<const std::string&>();
-      }
-      return nullptr;
-    case ast::BinOp::Ge:
-      if (l.is_number() && r.is_number()) {
-        return l.get<double>() >= r.get<double>();
-      }
-      if (l.is_string() && r.is_string()) {
-        return l.get_ref<const std::string&>() >= r.get_ref<const std::string&>();
-      }
-      return nullptr;
-    case ast::BinOp::Add:
-      if (l.is_number() && r.is_number()) {
-        double result = l.get<double>() + r.get<double>();
-        if (!std::isfinite(result)) return nullptr;
-        return result;
-      }
-      if (l.is_string() && r.is_string()) {
-        std::string result = l.get_ref<const std::string&>() + r.get_ref<const std::string&>();
-        if (result.size() > MAX_STRING_SIZE) return nullptr;
-        return result;
-      }
-      return nullptr;
-    case ast::BinOp::Sub:
-      if (l.is_number() && r.is_number()) {
-        double result = l.get<double>() - r.get<double>();
-        if (!std::isfinite(result)) return nullptr;
-        return result;
-      }
-      return nullptr;
-    case ast::BinOp::Mul: {
-      if (l.is_number() && r.is_number()) {
-        double result = l.get<double>() * r.get<double>();
-        if (!std::isfinite(result)) return nullptr;
-        return result;
-      }
-      if (l.is_string() && r.is_number()) {
-        auto n = repeat_count(r);
-        if (!n.has_value()) return nullptr;
-        return repeat_string(l.get_ref<const std::string&>(), *n);
-      }
-      if (l.is_number() && r.is_string()) {
-        auto n = repeat_count(l);
-        if (!n.has_value()) return nullptr;
-        return repeat_string(r.get_ref<const std::string&>(), *n);
-      }
-      return nullptr;
-    }
-    case ast::BinOp::Div:
-      if (l.is_number() && r.is_number()) {
-        double rd = r.get<double>();
-        if (rd == 0.0) {
-          return nullptr;
-        }
-        double result = l.get<double>() / rd;
-        if (!std::isfinite(result)) return nullptr;
-        return result;
-      }
-      return nullptr;
-    case ast::BinOp::Mod:
-      if (l.is_number() && r.is_number()) {
-        double rd = r.get<double>();
-        if (rd == 0.0) {
-          return nullptr;
-        }
-        double result = std::fmod(l.get<double>(), rd);
-        if (!std::isfinite(result)) return nullptr;
-        return result;
-      }
-      return nullptr;
-    case ast::BinOp::Pow:
-      if (l.is_number() && r.is_number()) {
-        double result = std::pow(l.get<double>(), r.get<double>());
-        if (!std::isfinite(result)) return nullptr;
-        return result;
-      }
-      return nullptr;
-    case ast::BinOp::In:
-      if (r.is_array()) {
-        for (const auto& el : r) {
-          if (el == l) {
-            return true;
-          }
-        }
-        return false;
-      }
-      if (r.is_object()) {
-        if (!l.is_string()) {
-          return nullptr;
-        }
-        return r.contains(l.get_ref<const std::string&>());
-      }
-      return nullptr;
-    default:
-      return nullptr;
-  }
+  if (a > 0 ? (b > 0 ? a > kMax / b : b < kMin / a) : (b > 0 ? a < kMin / b : a < kMax / b)) return true;
+  r = a * b;
+  return false;
 }
 
 }  // namespace
 
-bool json_truthy(const nlohmann::json& j) {
-  if (j.is_null()) {
-    return false;
+EvalCtx::EvalCtx(const Program& p, const json& context)
+    : prog_(p), context_(context), work_left_(p.options->max_work), mem_left_(p.options->max_memory) {}
+
+void EvalCtx::charge_copy(const json& v) {
+  // Iterative so deeply nested context values cannot overflow the stack here.
+  std::vector<std::pair<const json*, std::size_t>> stack{{&v, 0}};
+  const std::size_t max_depth = effective_depth(options());
+  while (!stack.empty()) {
+    auto [cur, depth] = stack.back();
+    stack.pop_back();
+    work();
+    alloc(kNodeCost);
+    if (cur->is_string()) {
+      const auto n = str(*cur).size();
+      alloc(n);
+      work(n / 16);
+    } else if (cur->is_structured()) {
+      if (depth >= max_depth) fail_limit("value nesting limit exceeded");
+      if (cur->size() > work_left_) fail_limit("evaluation work limit exceeded");
+      for (auto it = cur->begin(); it != cur->end(); ++it) {
+        if (cur->is_object()) alloc(it.key().size());
+        stack.emplace_back(&it.value(), depth + 1);
+      }
+    }
   }
-  if (j.is_boolean()) {
-    return j.get<bool>();
+}
+
+json EvalCtx::invalid(const char*) { return nullptr; }
+
+bool as_int64(const json& j, std::int64_t& out) {
+  if (j.is_number_unsigned()) {
+    const auto u = j.get<std::uint64_t>();
+    if (u > static_cast<std::uint64_t>(kMax)) return false;
+    out = static_cast<std::int64_t>(u);
+    return true;
   }
-  if (j.is_number()) {
-    return j.get<double>() != 0.0;
-  }
-  if (j.is_string()) {
-    return !j.get_ref<const std::string&>().empty();
-  }
-  if (j.is_array()) {
-    return !j.empty();
-  }
-  if (j.is_object()) {
-    return !j.empty();
+  if (j.is_number_integer()) {
+    out = j.get<std::int64_t>();
+    return true;
   }
   return false;
 }
 
-nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context) {
-  DepthGuard dg;
-  switch (expr.kind) {
-    case ast::Expr::Kind::Literal:
-      return expr.literal;
-    case ast::Expr::Kind::ContextVar: {
-      if (!context.is_object()) {
-        return nullptr;
-      }
-      if (!context.contains(expr.ctxName)) {
-        return nullptr;
-      }
-      return context.at(expr.ctxName);
-    }
-    case ast::Expr::Kind::Unary: {
-      nlohmann::json c = eval_expr(*expr.child, context);
-      if (expr.unOp == ast::UnOp::Not) {
-        return !json_truthy(c);
-      }
-      if (expr.unOp == ast::UnOp::Neg) {
-        if (!c.is_number()) {
-          return nullptr;
-        }
-        double result = -c.get<double>();
-        if (!std::isfinite(result)) return nullptr;
-        return result;
-      }
-      return nullptr;
-    }
-    case ast::Expr::Kind::Binary:
-      return eval_binary_shortcircuit(expr.binOp, expr, context);
-    case ast::Expr::Kind::Ternary: {
-      nlohmann::json cond = eval_expr(*expr.left, context);
-      if (json_truthy(cond)) {
-        return eval_expr(*expr.right, context);
-      }
-      return eval_expr(*expr.elseExpr, context);
-    }
-    case ast::Expr::Kind::Chain:
-      return eval_chain(expr, context);
-    case ast::Expr::Kind::Array: {
-      nlohmann::json arr = nlohmann::json::array();
-      for (const auto& el : expr.arrayElems) {
-        arr.push_back(eval_expr(*el, context));
-      }
-      return arr;
-    }
-    case ast::Expr::Kind::Object: {
-      nlohmann::json obj = nlohmann::json::object();
-      for (const auto& p : expr.objectPairs) {
-        obj[p.key] = eval_expr(*p.value, context);
-      }
-      return obj;
-    }
-    default:
-      return nullptr;
-  }
+bool is_integral(const json& j, std::int64_t& out) {
+  if (!j.is_number()) return false;
+  if (as_int64(j, out)) return true;
+  const double d = j.get<double>();
+  if (!std::isfinite(d) || std::trunc(d) != d) return false;
+  if (d < -9223372036854775808.0 || d >= 9223372036854775808.0) return false;
+  out = static_cast<std::int64_t>(d);
+  return true;
+}
+
+json finite_or_invalid(EvalCtx& ctx, double d) {
+  if (!std::isfinite(d)) return ctx.invalid("numeric result is not finite");
+  return d;
+}
+
+const char* type_name(const json& j) {
+  if (j.is_boolean()) return "boolean";
+  if (j.is_number()) return "number";
+  if (j.is_string()) return "string";
+  if (j.is_array()) return "array";
+  if (j.is_object()) return "object";
+  return "null";
 }
 
 namespace {
 
-std::optional<std::string> semantic_check_impl(const ast::Expr& expr,
-                                               const FunctionRegistry* funcs) {
-  switch (expr.kind) {
-    case ast::Expr::Kind::Literal:
-    case ast::Expr::Kind::ContextVar:
-      return std::nullopt;
-    case ast::Expr::Kind::Unary: {
-      return semantic_check_impl(*expr.child, funcs);
-    }
-    case ast::Expr::Kind::Binary: {
-      auto a = semantic_check_impl(*expr.left, funcs);
-      if (a.has_value()) {
-        return a;
-      }
-      return semantic_check_impl(*expr.right, funcs);
-    }
-    case ast::Expr::Kind::Ternary: {
-      auto a = semantic_check_impl(*expr.left, funcs);
-      if (a.has_value()) return a;
-      auto b = semantic_check_impl(*expr.right, funcs);
-      if (b.has_value()) return b;
-      return semantic_check_impl(*expr.elseExpr, funcs);
-    }
-    case ast::Expr::Kind::Chain: {
-      if (expr.chainBase) {
-        auto b = semantic_check_impl(*expr.chainBase, funcs);
-        if (b.has_value()) {
-          return b;
-        }
-      }
-      for (const ast::Segment& seg : expr.segments) {
-        if (seg.kind == ast::Segment::Kind::Method) {
-          static const std::vector<std::string> zero_arg_methods = {
-            "size", "len", "type", "toLowerCase", "toUpperCase", "trim", "keys", "values"
-          };
-          static const std::vector<std::string> one_arg_methods = {
-            "has", "contains", "startsWith", "endsWith", "indexOf", "split"
-          };
-          static const std::vector<std::string> two_arg_methods = {
-            "replace"
-          };
-          static const std::vector<std::string> variable_arg_methods = {
-            "substring"
-          };
-          bool known = false;
-          for (const auto& m : zero_arg_methods) {
-            if (seg.name == m) {
-              known = true;
-              if (seg.args.size() != 0U) {
-                return seg.name + "() expects no arguments";
-              }
-              break;
-            }
-          }
-          if (!known) {
-            for (const auto& m : one_arg_methods) {
-              if (seg.name == m) {
-                known = true;
-                if (seg.args.size() != 1U) {
-                  return seg.name + "() expects 1 argument, got " + std::to_string(seg.args.size());
-                }
-                break;
-              }
-            }
-          }
-          if (!known) {
-            for (const auto& m : two_arg_methods) {
-              if (seg.name == m) {
-                known = true;
-                if (seg.args.size() != 2U) {
-                  return seg.name + "() expects 2 arguments, got " + std::to_string(seg.args.size());
-                }
-                break;
-              }
-            }
-          }
-          if (!known) {
-            for (const auto& m : variable_arg_methods) {
-              if (seg.name == m) {
-                known = true;
-                if (seg.args.size() < 1U || seg.args.size() > 2U) {
-                  return seg.name + "() expects 1 or 2 arguments, got " + std::to_string(seg.args.size());
-                }
-                break;
-              }
-            }
-          }
-          if (!known && funcs && funcs->count(seg.name)) {
-            known = true;
-          }
-          if (!known) {
-            return std::string("unknown method: ") + seg.name;
-          }
-          for (const auto& a : seg.args) {
-            auto e = semantic_check_impl(*a, funcs);
-            if (e.has_value()) {
-              return e;
-            }
-          }
-        } else if (seg.kind == ast::Segment::Kind::Index) {
-          return semantic_check_impl(*seg.indexExpr, funcs);
-        }
-      }
-      return std::nullopt;
-    }
-    case ast::Expr::Kind::Array: {
-      for (const auto& el : expr.arrayElems) {
-        auto e = semantic_check_impl(*el, funcs);
-        if (e.has_value()) {
-          return e;
-        }
-      }
-      return std::nullopt;
-    }
-    case ast::Expr::Kind::Object: {
-      for (const auto& p : expr.objectPairs) {
-        auto e = semantic_check_impl(*p.value, funcs);
-        if (e.has_value()) {
-          return e;
-        }
-      }
-      return std::nullopt;
-    }
-    default:
-      return std::nullopt;
-  }
+int cmp_int_double(std::int64_t i, double d) {
+  if (d >= 9223372036854775808.0) return -1;
+  if (d < -9223372036854775808.0) return 1;
+  const double t = std::trunc(d);
+  const auto ti = static_cast<std::int64_t>(t);
+  if (i != ti) return i < ti ? -1 : 1;
+  if (d > t) return -1;
+  if (d < t) return 1;
+  return 0;
 }
 
 }  // namespace
 
-std::optional<std::string> semantic_check(const ast::Expr& expr) {
-  return semantic_check_impl(expr, nullptr);
+int compare_numbers(const json& a, const json& b) {
+  std::int64_t x = 0, y = 0;
+  const bool ia = as_int64(a, x), ib = as_int64(b, y);
+  if (ia && ib) return x < y ? -1 : (x > y ? 1 : 0);
+  if (a.is_number_unsigned() && b.is_number_unsigned()) {
+    const auto ua = a.get<std::uint64_t>(), ub = b.get<std::uint64_t>();
+    return ua < ub ? -1 : (ua > ub ? 1 : 0);
+  }
+  if (ia && b.is_number_unsigned()) return -1;
+  if (ib && a.is_number_unsigned()) return 1;
+  if (ia) return cmp_int_double(x, b.get<double>());
+  if (ib) return -cmp_int_double(y, a.get<double>());
+  const double da = a.get<double>(), db = b.get<double>();
+  return da < db ? -1 : (da > db ? 1 : 0);
 }
 
-std::optional<std::string> semantic_check(const ast::Expr& expr, const FunctionRegistry& funcs) {
-  return semantic_check_impl(expr, &funcs);
+bool json_equal(EvalCtx& ctx, const json& a, const json& b) {
+  std::vector<std::pair<const json*, const json*>> stack{{&a, &b}};
+  while (!stack.empty()) {
+    auto [x, y] = stack.back();
+    stack.pop_back();
+    ctx.work();
+    if (x->is_number() && y->is_number()) {
+      if (compare_numbers(*x, *y) != 0) return false;
+      continue;
+    }
+    if (x->type() != y->type()) return false;
+    if (x->is_string()) {
+      ctx.work(str(*x).size() / 16);
+      if (str(*x) != str(*y)) return false;
+    } else if (x->is_array()) {
+      if (x->size() != y->size()) return false;
+      for (std::size_t i = 0; i < x->size(); ++i) stack.emplace_back(&(*x)[i], &(*y)[i]);
+    } else if (x->is_object()) {
+      if (x->size() != y->size()) return false;
+      for (auto i = x->begin(), j = y->begin(); i != x->end(); ++i, ++j) {
+        if (i.key() != j.key()) return false;
+        stack.emplace_back(&i.value(), &j.value());
+      }
+    } else if (*x != *y) {
+      return false;
+    }
+  }
+  return true;
 }
 
-nlohmann::json eval_expr(const ast::Expr& expr, const nlohmann::json& context,
-                         const FunctionRegistry& funcs) {
-  RegistryGuard rg(&funcs);
-  return eval_expr(expr, context);
+bool json_truthy(const json& j) {
+  if (j.is_boolean()) return j.get<bool>();
+  if (j.is_number()) return j.get<double>() != 0.0;
+  if (j.is_string()) return !str(j).empty();
+  if (j.is_structured()) return !j.empty();
+  return false;
+}
+
+json add_numbers(EvalCtx& ctx, const json& a, const json& b) {
+  std::int64_t x, y, r;
+  if (as_int64(a, x) && as_int64(b, y) && !add_ovf(x, y, r)) return r;
+  return finite_or_invalid(ctx, a.get<double>() + b.get<double>());
+}
+
+namespace {
+
+json repeat_string(EvalCtx& ctx, const std::string& s, const json& count) {
+  std::int64_t c = 0;
+  if (!is_integral(count, c)) return ctx.invalid("string repeat count must be an integer");
+  if (c <= 0 || s.empty()) return std::string();
+  if (static_cast<std::uint64_t>(c) > ctx.options().max_string_size / s.size())
+    ctx.fail_limit("string size limit exceeded");
+  const std::size_t total = s.size() * static_cast<std::size_t>(c);
+  ctx.check_string(total);
+  std::string out;
+  out.reserve(total);
+  out = s;
+  while (out.size() < total) {
+    const std::size_t n = std::min(out.size(), total - out.size());
+    out.resize(out.size() + n);
+    std::copy_n(out.begin(), n, out.end() - static_cast<std::ptrdiff_t>(n));
+  }
+  return out;
+}
+
+json power(EvalCtx& ctx, const json& l, const json& r) {
+  std::int64_t base, exp;
+  if (as_int64(l, base) && as_int64(r, exp) && exp >= 0) {
+    std::int64_t result = 1;
+    bool ovf = false;
+    while (exp > 0 && !ovf) {
+      if (exp & 1) ovf = mul_ovf(result, base, result);
+      exp >>= 1;
+      if (exp > 0 && !ovf) ovf = mul_ovf(base, base, base);
+    }
+    if (!ovf) return result;
+  }
+  return finite_or_invalid(ctx, std::pow(l.get<double>(), r.get<double>()));
+}
+
+json arithmetic(EvalCtx& ctx, BinOp op, const json& l, const json& r) {
+  if (op == BinOp::Add && l.is_string() && r.is_string()) {
+    const auto& a = str(l);
+    const auto& b = str(r);
+    ctx.check_string(a.size() + b.size());
+    std::string out;
+    out.reserve(a.size() + b.size());
+    out.append(a).append(b);
+    return out;
+  }
+  if (op == BinOp::Mul) {
+    if (l.is_string() && r.is_number()) return repeat_string(ctx, str(l), r);
+    if (l.is_number() && r.is_string()) return repeat_string(ctx, str(r), l);
+  }
+  if (!l.is_number() || !r.is_number()) return ctx.invalid("arithmetic expects numbers");
+
+  std::int64_t x = 0, y = 0, res = 0;
+  const bool ints = as_int64(l, x) && as_int64(r, y);
+  const double a = l.get<double>(), b = r.get<double>();
+  switch (op) {
+    case BinOp::Add: return add_numbers(ctx, l, r);
+    case BinOp::Sub:
+      if (ints && !sub_ovf(x, y, res)) return res;
+      return finite_or_invalid(ctx, a - b);
+    case BinOp::Mul:
+      if (ints && !mul_ovf(x, y, res)) return res;
+      return finite_or_invalid(ctx, a * b);
+    case BinOp::Div:
+      if (b == 0.0) return ctx.invalid("division by zero");
+      if (ints && !(x == kMin && y == -1) && x % y == 0) return x / y;
+      return finite_or_invalid(ctx, a / b);
+    case BinOp::Mod:
+      if (b == 0.0) return ctx.invalid("modulo by zero");
+      if (ints) return y == -1 ? std::int64_t{0} : x % y;
+      return finite_or_invalid(ctx, std::fmod(a, b));
+    case BinOp::Pow: return power(ctx, l, r);
+    default: return nullptr;
+  }
+}
+
+bool is_null_literal(const Expr& e) { return e.kind == Kind::Literal && !e.folded && e.literal.is_null(); }
+
+Value eval_binary(EvalCtx& ctx, const Expr& e) {
+  const BinOp op = e.bin();
+  Value lv = eval(ctx, *e.kids[0]);
+  switch (op) {
+    case BinOp::And:
+      if (!json_truthy(lv.get())) return json(false);
+      return json(json_truthy(eval(ctx, *e.kids[1]).get()));
+    case BinOp::Or:
+      if (json_truthy(lv.get())) return json(true);
+      return json(json_truthy(eval(ctx, *e.kids[1]).get()));
+    case BinOp::NullCoalesce:
+      if (!lv.get().is_null()) return lv;
+      return eval(ctx, *e.kids[1]);
+    default: break;
+  }
+  Value rv = eval(ctx, *e.kids[1]);
+  ctx.span_ = e.span;
+  const json& l = lv.get();
+  const json& r = rv.get();
+  switch (op) {
+    case BinOp::Eq: return json(json_equal(ctx, l, r));
+    case BinOp::Ne: return json(!json_equal(ctx, l, r));
+    case BinOp::Lt:
+    case BinOp::Le:
+    case BinOp::Gt:
+    case BinOp::Ge: {
+      int c;
+      if (l.is_number() && r.is_number()) {
+        c = compare_numbers(l, r);
+      } else if (l.is_string() && r.is_string()) {
+        ctx.work(std::min(str(l).size(), str(r).size()) / 16);
+        c = str(l).compare(str(r));
+      } else {
+        return ctx.invalid("comparison expects two numbers or two strings");
+      }
+      switch (op) {
+        case BinOp::Lt: return json(c < 0);
+        case BinOp::Le: return json(c <= 0);
+        case BinOp::Gt: return json(c > 0);
+        default: return json(c >= 0);
+      }
+    }
+    case BinOp::In:
+      if (r.is_array()) {
+        for (const auto& el : r)
+          if (json_equal(ctx, el, l)) return json(true);
+        return json(false);
+      }
+      if (r.is_object() && l.is_string()) return json(r.contains(str(l)));
+      return ctx.invalid("'in' expects an array, or a string key and an object");
+    default: return arithmetic(ctx, op, l, r);
+  }
+}
+
+void member(Value& v, const std::string& name) {
+  const json& cur = v.get();
+  if (cur.is_object()) {
+    const auto it = cur.find(name);
+    if (it != cur.end()) {
+      v.descend(*it);
+      return;
+    }
+  }
+  v = Value();
+}
+
+void index(EvalCtx& ctx, Value& v, const json& key) {
+  const json& cur = v.get();
+  if (cur.is_null()) return;
+  if (cur.is_object()) {
+    if (!key.is_string()) {
+      v = ctx.invalid("object index must be a string");
+      return;
+    }
+    member(v, str(key));
+    return;
+  }
+  if (!cur.is_array() && !cur.is_string()) {
+    v = ctx.invalid("indexing expects an array, string or object");
+    return;
+  }
+  std::int64_t i = 0;
+  if (!is_integral(key, i)) {
+    v = ctx.invalid("index must be an integer");
+    return;
+  }
+  std::int64_t len;
+  if (cur.is_string()) {
+    ctx.work(str(cur).size() / 8 + 1);
+    len = static_cast<std::int64_t>(text::length(str(cur)));
+  } else {
+    len = static_cast<std::int64_t>(cur.size());
+  }
+  if (i < 0) i += len;
+  if (i < 0 || i >= len) {
+    v = Value();
+    return;
+  }
+  if (cur.is_array()) {
+    v.descend(cur[static_cast<std::size_t>(i)]);
+    return;
+  }
+  ctx.check_string(4);
+  v = json(text::slice(str(cur), static_cast<std::size_t>(i), static_cast<std::size_t>(i) + 1));
+}
+
+Value call_method(EvalCtx& ctx, const Segment& seg, Value& self) {
+  Args args;
+  args.reserve(seg.args.size());
+  for (const auto& a : seg.args) args.push_back(eval(ctx, *a));
+  ctx.span_ = seg.span;
+  if (seg.builtin >= 0) return builtins()[static_cast<std::size_t>(seg.builtin)].fn(ctx, self.get(), args);
+  const auto* fns = ctx.functions();
+  if (!fns) ctx.fail("unknown method: " + seg.name);
+  const auto it = fns->find(seg.name);
+  if (it == fns->end()) ctx.fail("unknown method: " + seg.name);
+  std::vector<json> raw;
+  raw.reserve(args.size());
+  for (auto& a : args) raw.push_back(ctx.take(a));
+  json out = it->second(self.get(), raw);
+  ctx.charge_copy(out);
+  return out;
+}
+
+Value eval_chain(EvalCtx& ctx, const Expr& e) {
+  Value v = eval(ctx, *e.kids[0]);
+  for (const auto& seg : e.segments) {
+    ctx.work();
+    ctx.span_ = seg.span;
+    switch (seg.kind) {
+      case Segment::Kind::Member: member(v, seg.name); break;
+      case Segment::Kind::Index: {
+        Value key = eval(ctx, *seg.args[0]);
+        ctx.span_ = seg.span;
+        index(ctx, v, key.get());
+        break;
+      }
+      case Segment::Kind::Method: {
+        Value out = call_method(ctx, seg, v);
+        v = std::move(out);
+        break;
+      }
+    }
+  }
+  return v;
+}
+
+}  // namespace
+
+Value eval(EvalCtx& ctx, const Expr& e) {
+  ctx.span_ = e.span;
+  ctx.work();
+  switch (e.kind) {
+    case Kind::Literal: return Value::borrow(e.literal);
+    case Kind::ContextVar: {
+      const json& c = ctx.context();
+      if (!c.is_object()) return Value::borrow(null_json());
+      const auto it = c.find(e.name);
+      return Value::borrow(it == c.end() ? null_json() : *it);
+    }
+    case Kind::Unary: {
+      Value c = eval(ctx, *e.kids[0]);
+      ctx.span_ = e.span;
+      if (e.un() == ast::UnOp::Not) return json(!json_truthy(c.get()));
+      const json& j = c.get();
+      if (!j.is_number()) return ctx.invalid("negation expects a number");
+      std::int64_t x;
+      if (as_int64(j, x) && x != kMin) return json(-x);
+      return finite_or_invalid(ctx, -j.get<double>());
+    }
+    case Kind::Binary: return eval_binary(ctx, e);
+    case Kind::Ternary: {
+      const bool c = json_truthy(eval(ctx, *e.kids[0]).get());
+      return eval(ctx, *e.kids[c ? 1 : 2]);
+    }
+    case Kind::Chain: return eval_chain(ctx, e);
+    case Kind::Array: {
+      json out = json::array();
+      ctx.alloc(EvalCtx::kNodeCost * e.kids.size());
+      out.get_ref<json::array_t&>().reserve(e.kids.size());
+      for (const auto& k : e.kids) {
+        Value v = eval(ctx, *k);
+        out.push_back(ctx.take(v));
+      }
+      return out;
+    }
+    case Kind::Object: {
+      json out = json::object();
+      for (std::size_t i = 0; i < e.kids.size(); ++i) {
+        Value v = eval(ctx, *e.kids[i]);
+        ctx.alloc(EvalCtx::kNodeCost + e.keys[i].size());
+        out[e.keys[i]] = ctx.take(v);
+      }
+      return out;
+    }
+  }
+  return Value();
+}
+
+json evaluate(const Expr& e, const json& context, const Program& p) {
+  EvalCtx ctx(p, context);
+  Value v = eval(ctx, e);
+  ctx.span_ = e.span;
+  return ctx.take(v);
+}
+
+void resolve(Expr& e, const Program& p) {
+  for (auto& k : e.kids) resolve(*k, p);
+  for (auto& seg : e.segments) {
+    for (auto& a : seg.args) resolve(*a, p);
+    if (seg.kind != Segment::Kind::Method) continue;
+    seg.builtin = find_builtin(seg.name);
+    const int n = static_cast<int>(seg.args.size());
+    if (seg.builtin >= 0) {
+      const Builtin& b = builtins()[static_cast<std::size_t>(seg.builtin)];
+      if (n < b.min_args || n > b.max_args) {
+        std::string want;
+        if (b.max_args == 0) want = "no arguments";
+        else if (b.min_args == b.max_args)
+          want = std::to_string(b.min_args) + (b.min_args == 1 ? " argument" : " arguments");
+        else
+          want = std::to_string(b.min_args) + " or " + std::to_string(b.max_args) + " arguments";
+        throw ParseError(seg.span.begin, seg.span.end,
+                         seg.name + "() expects " + want + ", got " + std::to_string(n));
+      }
+    } else if (!p.functions || !p.functions->count(seg.name)) {
+      throw ParseError(seg.span.begin, seg.span.end, "unknown method: " + seg.name);
+    }
+  }
+}
+
+void fold_constants(ast::ExprPtr& e, const Program& p) {
+  for (auto& k : e->kids) fold_constants(k, p);
+  for (auto& seg : e->segments)
+    for (auto& a : seg.args) fold_constants(a, p);
+
+  if (e->kind != Kind::Unary && e->kind != Kind::Binary) return;
+  for (const auto& k : e->kids)
+    if (k->kind != Kind::Literal) return;
+  // Keep null comparisons intact so strict-mode semantics see the literal.
+  if (e->kind == Kind::Binary && (is_null_literal(*e->kids[0]) || is_null_literal(*e->kids[1]))) return;
+
+  Options limited = *p.options;
+  limited.max_memory = std::min<std::size_t>(limited.max_memory, 4096);
+  limited.max_work = std::min<std::size_t>(limited.max_work, 4096);
+  try {
+    json v = evaluate(*e, null_json(), Program{&limited, p.functions});
+    if (v.is_null()) return;  // leave invalid operations for runtime reporting
+    auto lit = std::make_unique<Expr>();
+    lit->kind = Kind::Literal;
+    lit->folded = true;
+    lit->span = e->span;
+    lit->literal = std::move(v);
+    e = std::move(lit);
+  } catch (const std::exception&) {
+  }
 }
 
 }  // namespace mbs

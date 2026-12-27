@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -19,6 +20,15 @@ namespace mbs {
         std::size_t column{1};
     };
 
+    /// Resource limits applied to compilation and evaluation.
+    struct Options {
+        std::size_t max_source_length{64 * 1024};
+        std::size_t max_depth{256};
+        std::size_t max_string_size{1024 * 1024};
+        std::size_t max_memory{16 * 1024 * 1024};
+        std::size_t max_work{10'000'000};
+    };
+
     struct TestResult {
         bool ok{false};
         std::string error;
@@ -26,6 +36,7 @@ namespace mbs {
     };
 
     /// Lex + parse + static checks (unknown methods / bad arity).
+    /// A max_source_length of 0 selects the default limit.
     TestResult test(std::string_view source, std::size_t max_source_length = 0);
 
     struct EvalOk {
@@ -71,6 +82,9 @@ namespace mbs {
     class Script {
     public:
         Script() = default;
+        explicit Script(Options options) : options_(std::move(options)) {}
+
+        const Options& options() const { return options_; }
 
         CompiledExpr compile(std::string_view source, std::size_t max_source_length = 0) const;
 
@@ -85,6 +99,7 @@ namespace mbs {
         void register_function(std::string name, FunctionDef fn);
 
     private:
+        Options options_;
         FunctionRegistry functions_;
     };
 } // namespace mbs
