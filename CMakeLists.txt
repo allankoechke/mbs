@@ -49,6 +49,7 @@ if(BUILD_TESTING)
     tests/test_script.cpp
     tests/test_extended.cpp
     tests/test_core.cpp
+    tests/test_api.cpp
   )
   target_link_libraries(mbs_tests PRIVATE mbs Catch2::Catch2WithMain)
   include(CTest)

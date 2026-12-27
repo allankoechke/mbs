@@ -49,8 +49,28 @@ bool mul_ovf(std::int64_t a, std::int64_t b, std::int64_t& r) {
 
 }  // namespace
 
-EvalCtx::EvalCtx(const Program& p, const json& context)
-    : prog_(p), context_(context), work_left_(p.options->max_work), mem_left_(p.options->max_memory) {}
+EvalCtx::EvalCtx(const Program& p, const EvalInput& in)
+    : prog_(p), in_(in), work_left_(p.options.max_work), mem_left_(p.options.max_memory) {}
+
+const json* EvalCtx::lookup(const std::string& name) {
+  if (in_.resolver) {
+    auto it = resolved_.find(name);
+    if (it == resolved_.end()) {
+      auto v = (*in_.resolver)(name);
+      std::unique_ptr<json> slot;
+      if (v) {
+        charge_copy(*v);
+        slot = std::make_unique<json>(std::move(*v));
+      }
+      it = resolved_.emplace(name, std::move(slot)).first;
+    }
+    return it->second.get();
+  }
+  const json* c = in_.context;
+  if (!c || !c->is_object()) return nullptr;
+  const auto it = c->find(name);
+  return it == c->end() ? nullptr : &*it;
+}
 
 void EvalCtx::charge_copy(const json& v) {
   // Iterative so deeply nested context values cannot overflow the stack here.
@@ -76,7 +96,10 @@ void EvalCtx::charge_copy(const json& v) {
   }
 }
 
-json EvalCtx::invalid(const char*) { return nullptr; }
+json EvalCtx::invalid(const char* why) {
+  if (options().strict) fail(why);
+  return nullptr;
+}
 
 bool as_int64(const json& j, std::int64_t& out) {
   if (j.is_number_unsigned()) {
@@ -237,9 +260,9 @@ json arithmetic(EvalCtx& ctx, BinOp op, const json& l, const json& r) {
     out.append(a).append(b);
     return out;
   }
-  if (op == BinOp::Mul) {
-    if (l.is_string() && r.is_number()) return repeat_string(ctx, str(l), r);
-    if (l.is_number() && r.is_string()) return repeat_string(ctx, str(r), l);
+  if (op == BinOp::Mul && ((l.is_string() && r.is_number()) || (l.is_number() && r.is_string()))) {
+    if (!ctx.program().enabled("string_repeat")) return ctx.invalid("string repeat is disabled");
+    return l.is_string() ? repeat_string(ctx, str(l), r) : repeat_string(ctx, str(r), l);
   }
   if (!l.is_number() || !r.is_number()) return ctx.invalid("arithmetic expects numbers");
 
@@ -289,7 +312,11 @@ Value eval_binary(EvalCtx& ctx, const Expr& e) {
   const json& l = lv.get();
   const json& r = rv.get();
   switch (op) {
-    case BinOp::Eq: return json(json_equal(ctx, l, r));
+    case BinOp::Eq:
+      if (ctx.options().strict && l.is_null() && r.is_null() && !is_null_literal(*e.kids[0]) &&
+          !is_null_literal(*e.kids[1]))
+        return json(false);
+      return json(json_equal(ctx, l, r));
     case BinOp::Ne: return json(!json_equal(ctx, l, r));
     case BinOp::Lt:
     case BinOp::Le:
@@ -375,20 +402,56 @@ void index(EvalCtx& ctx, Value& v, const json& key) {
   v = json(text::slice(str(cur), static_cast<std::size_t>(i), static_cast<std::size_t>(i) + 1));
 }
 
+bool type_matches(const json& v, const std::string& hint) {
+  return hint.empty() || hint == "any" || hint == type_name(v);
+}
+
+void runtime_arity(EvalCtx& ctx, const std::string& name, std::size_t n, const FunctionSpec& spec) {
+  const int c = static_cast<int>(n);
+  if (c < spec.min_args || (spec.max_args >= 0 && c > spec.max_args)) ctx.fail(name + "() called with wrong arity");
+}
+
+bool args_match(const Args& args, const FunctionSpec& spec) {
+  for (std::size_t i = 0; i < args.size() && i < spec.arg_types.size(); ++i)
+    if (!type_matches(args[i].get(), spec.arg_types[i])) return false;
+  return true;
+}
+
+Value call_global(EvalCtx& ctx, const Expr& e) {
+  Args args;
+  args.reserve(e.kids.size());
+  for (const auto& a : e.kids) args.push_back(eval(ctx, *a));
+  ctx.span_ = e.span;
+  const auto& fns = ctx.program().globals;
+  const auto it = fns.find(e.name);
+  if (it == fns.end()) ctx.fail("unknown function: " + e.name);
+  runtime_arity(ctx, e.name, args.size(), it->second.spec);
+  if (!args_match(args, it->second.spec)) return ctx.invalid("argument type mismatch");
+  std::vector<json> raw;
+  raw.reserve(args.size());
+  for (auto& a : args) raw.push_back(ctx.take(a));
+  json out = it->second.fn(raw);
+  ctx.charge_copy(out);
+  return out;
+}
+
 Value call_method(EvalCtx& ctx, const Segment& seg, Value& self) {
   Args args;
   args.reserve(seg.args.size());
   for (const auto& a : seg.args) args.push_back(eval(ctx, *a));
   ctx.span_ = seg.span;
   if (seg.builtin >= 0) return builtins()[static_cast<std::size_t>(seg.builtin)].fn(ctx, self.get(), args);
-  const auto* fns = ctx.functions();
-  if (!fns) ctx.fail("unknown method: " + seg.name);
-  const auto it = fns->find(seg.name);
-  if (it == fns->end()) ctx.fail("unknown method: " + seg.name);
+  const auto& fns = ctx.program().methods;
+  const auto it = fns.find(seg.name);
+  if (it == fns.end()) ctx.fail("unknown method: " + seg.name);
+  const CustomMethod& m = it->second;
+  runtime_arity(ctx, seg.name, args.size(), m.spec);
+  if (!type_matches(self.get(), m.spec.receiver_type) || !args_match(args, m.spec))
+    return ctx.invalid("argument type mismatch");
   std::vector<json> raw;
   raw.reserve(args.size());
   for (auto& a : args) raw.push_back(ctx.take(a));
-  json out = it->second(self.get(), raw);
+  json out = m.fn(self.get(), raw);
   ctx.charge_copy(out);
   return out;
 }
@@ -418,16 +481,15 @@ Value eval_chain(EvalCtx& ctx, const Expr& e) {
 
 }  // namespace
 
-Value eval(EvalCtx& ctx, const Expr& e) {
+namespace {
+Value eval_node(EvalCtx& ctx, const Expr& e) {
   ctx.span_ = e.span;
   ctx.work();
   switch (e.kind) {
     case Kind::Literal: return Value::borrow(e.literal);
     case Kind::ContextVar: {
-      const json& c = ctx.context();
-      if (!c.is_object()) return Value::borrow(null_json());
-      const auto it = c.find(e.name);
-      return Value::borrow(it == c.end() ? null_json() : *it);
+      const json* v = ctx.lookup(e.name);
+      return Value::borrow(v ? *v : null_json());
     }
     case Kind::Unary: {
       Value c = eval(ctx, *e.kids[0]);
@@ -445,6 +507,7 @@ Value eval(EvalCtx& ctx, const Expr& e) {
       return eval(ctx, *e.kids[c ? 1 : 2]);
     }
     case Kind::Chain: return eval_chain(ctx, e);
+    case Kind::Call: return call_global(ctx, e);
     case Kind::Array: {
       json out = json::array();
       ctx.alloc(EvalCtx::kNodeCost * e.kids.size());
@@ -468,42 +531,98 @@ Value eval(EvalCtx& ctx, const Expr& e) {
   return Value();
 }
 
-json evaluate(const Expr& e, const json& context, const Program& p) {
-  EvalCtx ctx(p, context);
+}  // namespace
+
+Value eval(EvalCtx& ctx, const Expr& e) {
+  Value v = eval_node(ctx, e);
+  if (Trace* t = ctx.trace()) {
+    if (t->size() < 10000) t->push_back(TraceEntry{SourceSpan{e.span.begin, e.span.end}, ctx.copy(v.get())});
+  }
+  return v;
+}
+
+json evaluate(const Expr& e, const EvalInput& in, const Program& p) {
+  EvalCtx ctx(p, in);
   Value v = eval(ctx, e);
   ctx.span_ = e.span;
   return ctx.take(v);
 }
 
+namespace {
+
+void check_arity(const std::string& name, int n, int lo, int hi, ast::Span span) {
+  if (n >= lo && (hi < 0 || n <= hi)) return;
+  std::string want;
+  if (hi == 0) want = "no arguments";
+  else if (hi < 0) want = "at least " + std::to_string(lo) + (lo == 1 ? " argument" : " arguments");
+  else if (lo == hi) want = std::to_string(lo) + (lo == 1 ? " argument" : " arguments");
+  else want = std::to_string(lo) + (hi == lo + 1 ? " or " : " to ") + std::to_string(hi) + " arguments";
+  throw ParseError(span.begin, span.end, name + "() expects " + want + ", got " + std::to_string(n));
+}
+
+void collect_paths(const Expr& e, std::vector<std::string>& out) {
+  if (e.kind == Kind::ContextVar) {
+    out.push_back(e.name);
+    return;
+  }
+  if (e.kind == Kind::Chain && e.kids[0]->kind == Kind::ContextVar) {
+    std::string path = e.kids[0]->name;
+    for (const auto& seg : e.segments) {
+      if (seg.kind == Segment::Kind::Member) path += "." + seg.name;
+      else if (seg.kind == Segment::Kind::Index && seg.args[0]->kind == Kind::Literal &&
+               seg.args[0]->literal.is_string())
+        path += "." + str(seg.args[0]->literal);
+      else break;
+    }
+    out.push_back(std::move(path));
+  } else {
+    for (const auto& k : e.kids) collect_paths(*k, out);
+  }
+  for (const auto& seg : e.segments)
+    for (const auto& a : seg.args) collect_paths(*a, out);
+}
+
+}  // namespace
+
+std::vector<std::string> referenced_paths(const Expr& e) {
+  std::vector<std::string> out;
+  collect_paths(e, out);
+  std::sort(out.begin(), out.end());
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+  return out;
+}
+
 void resolve(Expr& e, const Program& p) {
   for (auto& k : e.kids) resolve(*k, p);
+  if (e.kind == Kind::Call) {
+    const auto it = p.globals.find(e.name);
+    if (it == p.globals.end()) throw ParseError(e.span.begin, e.span.end, "unknown function: " + e.name);
+    const auto& spec = it->second.spec;
+    check_arity(e.name, static_cast<int>(e.kids.size()), spec.min_args, spec.max_args, e.span);
+  }
   for (auto& seg : e.segments) {
     for (auto& a : seg.args) resolve(*a, p);
     if (seg.kind != Segment::Kind::Method) continue;
     seg.builtin = find_builtin(seg.name);
     const int n = static_cast<int>(seg.args.size());
     if (seg.builtin >= 0) {
+      if (!p.enabled(seg.name)) throw ParseError(seg.span.begin, seg.span.end, "method is disabled: " + seg.name);
       const Builtin& b = builtins()[static_cast<std::size_t>(seg.builtin)];
-      if (n < b.min_args || n > b.max_args) {
-        std::string want;
-        if (b.max_args == 0) want = "no arguments";
-        else if (b.min_args == b.max_args)
-          want = std::to_string(b.min_args) + (b.min_args == 1 ? " argument" : " arguments");
-        else
-          want = std::to_string(b.min_args) + " or " + std::to_string(b.max_args) + " arguments";
-        throw ParseError(seg.span.begin, seg.span.end,
-                         seg.name + "() expects " + want + ", got " + std::to_string(n));
-      }
-    } else if (!p.functions || !p.functions->count(seg.name)) {
-      throw ParseError(seg.span.begin, seg.span.end, "unknown method: " + seg.name);
+      check_arity(seg.name, n, b.min_args, b.max_args, seg.span);
+      continue;
     }
+    const auto it = p.methods.find(seg.name);
+    if (it == p.methods.end()) throw ParseError(seg.span.begin, seg.span.end, "unknown method: " + seg.name);
+    check_arity(seg.name, n, it->second.spec.min_args, it->second.spec.max_args, seg.span);
   }
 }
 
-void fold_constants(ast::ExprPtr& e, const Program& p) {
-  for (auto& k : e->kids) fold_constants(k, p);
+namespace {
+
+void fold(ast::ExprPtr& e, const Program& limited) {
+  for (auto& k : e->kids) fold(k, limited);
   for (auto& seg : e->segments)
-    for (auto& a : seg.args) fold_constants(a, p);
+    for (auto& a : seg.args) fold(a, limited);
 
   if (e->kind != Kind::Unary && e->kind != Kind::Binary) return;
   for (const auto& k : e->kids)
@@ -511,12 +630,9 @@ void fold_constants(ast::ExprPtr& e, const Program& p) {
   // Keep null comparisons intact so strict-mode semantics see the literal.
   if (e->kind == Kind::Binary && (is_null_literal(*e->kids[0]) || is_null_literal(*e->kids[1]))) return;
 
-  Options limited = *p.options;
-  limited.max_memory = std::min<std::size_t>(limited.max_memory, 4096);
-  limited.max_work = std::min<std::size_t>(limited.max_work, 4096);
   try {
-    json v = evaluate(*e, null_json(), Program{&limited, p.functions});
-    if (v.is_null()) return;  // leave invalid operations for runtime reporting
+    json v = evaluate(*e, EvalInput{&null_json()}, limited);
+    if (v.is_null()) return;
     auto lit = std::make_unique<Expr>();
     lit->kind = Kind::Literal;
     lit->folded = true;
@@ -525,6 +641,18 @@ void fold_constants(ast::ExprPtr& e, const Program& p) {
     e = std::move(lit);
   } catch (const std::exception&) {
   }
+}
+
+}  // namespace
+
+void fold_constants(ast::ExprPtr& e, const Program& p) {
+  if (!p.options.fold_constants) return;
+  Program limited;
+  limited.options = p.options;
+  limited.options.strict = true;
+  limited.options.max_memory = std::min<std::size_t>(limited.options.max_memory, 4096);
+  limited.options.max_work = std::min<std::size_t>(limited.options.max_work, 4096);
+  fold(e, limited);
 }
 
 }  // namespace mbs

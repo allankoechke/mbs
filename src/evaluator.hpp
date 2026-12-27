@@ -2,6 +2,7 @@
 
 #include "ast.hpp"
 #include "lexer.hpp"
+#include "program.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -57,18 +58,22 @@ class Value {
   const json* ref_{nullptr};
 };
 
-struct Program {
-  const Options* options;
-  const FunctionRegistry* functions;
+using Program = ScriptState;
+
+struct EvalInput {
+  const json* context{nullptr};
+  const ContextResolver* resolver{nullptr};
+  Trace* trace{nullptr};
 };
 
 class EvalCtx {
  public:
-  EvalCtx(const Program& p, const json& context);
+  EvalCtx(const Program& p, const EvalInput& in);
 
-  const Options& options() const { return *prog_.options; }
-  const FunctionRegistry* functions() const { return prog_.functions; }
-  const json& context() const { return context_; }
+  const Options& options() const { return prog_.options; }
+  const Program& program() const { return prog_; }
+  const json* lookup(const std::string& name);
+  Trace* trace() const { return in_.trace; }
 
   void work(std::size_t n = 1) {
     if (n > work_left_) fail_limit("evaluation work limit exceeded");
@@ -105,14 +110,16 @@ class EvalCtx {
   static constexpr std::size_t kNodeCost = 48;
 
  private:
-  Program prog_;
-  const json& context_;
+  const Program& prog_;
+  EvalInput in_;
+  std::unordered_map<std::string, std::unique_ptr<json>> resolved_;
   std::size_t work_left_;
   std::size_t mem_left_;
 };
 
 Value eval(EvalCtx& ctx, const ast::Expr& e);
-json evaluate(const ast::Expr& e, const json& context, const Program& p);
+json evaluate(const ast::Expr& e, const EvalInput& in, const Program& p);
+std::vector<std::string> referenced_paths(const ast::Expr& e);
 
 /// Validate and resolve built-ins. Throws ParseError.
 void resolve(ast::Expr& e, const Program& p);

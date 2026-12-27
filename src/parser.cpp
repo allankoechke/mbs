@@ -284,6 +284,15 @@ class Parser {
         return n;
       }
       case TokenKind::Ident:
+        if (peek(1).kind == TokenKind::LParen) {
+          take();
+          take();
+          auto n = node(Expr::Kind::Call, tok.begin);
+          n->name = std::string(text(tok));
+          n->kids = args();
+          finish(*n);
+          return n;
+        }
         error("bare identifiers are not allowed; use @name for context variables");
       case TokenKind::LParen: {
         take();

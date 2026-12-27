@@ -34,7 +34,7 @@ struct Segment {
 };
 
 struct Expr {
-  enum class Kind : std::uint8_t { Literal, Unary, Binary, Ternary, Chain, Array, Object, ContextVar };
+  enum class Kind : std::uint8_t { Literal, Unary, Binary, Ternary, Chain, Array, Object, ContextVar, Call };
 
   Kind kind{Kind::Literal};
   std::uint8_t op{0};
