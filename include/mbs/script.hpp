@@ -140,6 +140,39 @@ private:
 
 using CompileResult = std::variant<CompiledExpr, EvalErr>;
 
+enum class Severity { Error, Warning, Hint };
+
+struct Fix {
+    std::string title;
+    SourceSpan span;
+    std::string replacement;
+};
+
+struct Diagnostic {
+    Severity severity{Severity::Error};
+    std::string code;
+    std::string message;
+    SourceSpan span;
+    SourceLocation loc;
+    std::optional<Fix> fix;
+};
+
+struct CheckOptions {
+    /// Map of context variable names to field schemas. Null disables schema checks.
+    nlohmann::json schema;
+    /// Warn when the result is statically not a boolean.
+    bool expect_boolean{false};
+};
+
+struct CatalogEntry {
+    std::string name;
+    bool method{true};
+    std::string signature;
+    std::string receiver;
+    std::string returns;
+    std::string doc;
+};
+
 class Script {
 public:
     Script();
@@ -155,6 +188,11 @@ public:
     CompiledExpr compile(std::string_view source, std::size_t max_source_length = 0) const;
     CompileResult try_compile(std::string_view source, std::size_t max_source_length = 0) const;
     TestResult test(std::string_view source, std::size_t max_source_length = 0) const;
+
+    std::vector<Diagnostic> check(std::string_view source, const nlohmann::json& schema = nullptr) const;
+    std::vector<Diagnostic> check(std::string_view source, const CheckOptions& options) const;
+    /// Available built-in and custom methods and functions.
+    std::vector<CatalogEntry> catalog() const;
 
     EvalValueResult eval_val(const CompiledExpr& compiled, const nlohmann::json& context) const;
     EvalBoolResult  eval_true(const CompiledExpr& compiled, const nlohmann::json& context) const;

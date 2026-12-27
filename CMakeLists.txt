@@ -21,6 +21,7 @@ add_library(mbs STATIC
   src/evaluator.cpp
   src/script.cpp
   src/sql.cpp
+  src/check.cpp
 )
 target_include_directories(mbs
   PUBLIC
@@ -52,6 +53,7 @@ if(BUILD_TESTING)
     tests/test_core.cpp
     tests/test_api.cpp
     tests/test_language.cpp
+    tests/test_check.cpp
   )
   target_link_libraries(mbs_tests PRIVATE mbs Catch2::Catch2WithMain)
   include(CTest)
