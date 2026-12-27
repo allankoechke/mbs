@@ -54,7 +54,9 @@ if(BUILD_TESTING)
     tests/test_api.cpp
     tests/test_language.cpp
     tests/test_check.cpp
+    tests/test_fixtures.cpp
   )
+  target_compile_definitions(mbs_tests PRIVATE MBS_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   target_link_libraries(mbs_tests PRIVATE mbs Catch2::Catch2WithMain)
   include(CTest)
   add_test(NAME mbs_tests COMMAND $<TARGET_FILE:mbs_tests>)
