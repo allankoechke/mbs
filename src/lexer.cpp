@@ -39,6 +39,7 @@ class Lexer {
   std::string_view src_;
   std::size_t pos_{0};
   Tokens out_;
+  std::vector<int> interp_;
 
   bool at_end(std::size_t ahead = 0) const { return pos_ + ahead >= src_.size(); }
   char peek(std::size_t ahead = 0) const { return at_end(ahead) ? '\0' : src_[pos_ + ahead]; }
@@ -63,6 +64,10 @@ class Lexer {
         ++pos_;
       } else if (c == '/' && peek(1) == '/') {
         while (!at_end() && peek() != '\n') ++pos_;
+      } else if (c == '/' && peek(1) == '*') {
+        const auto close = src_.find("*/", pos_ + 2);
+        if (close == std::string_view::npos) throw ParseError(pos_, src_.size(), "unterminated comment");
+        pos_ = close + 2;
       } else {
         break;
       }
@@ -73,6 +78,10 @@ class Lexer {
     const char c = peek();
     if (text::is_digit(c) || (c == '.' && text::is_digit(peek(1)))) return number();
     if (c == '"' || c == '\'') return string(c);
+    if (c == '`') {
+      op(TokenKind::TemplateStart, 1);
+      return template_text();
+    }
     if (c == '@') {
       const auto b = pos_++;
       if (!text::is_ident_start(peek())) fail(b, "expected identifier after @");
@@ -102,8 +111,20 @@ class Lexer {
       case ')': return op(TokenKind::RParen, 1);
       case '[': return op(TokenKind::LBracket, 1);
       case ']': return op(TokenKind::RBracket, 1);
-      case '{': return op(TokenKind::LBrace, 1);
-      case '}': return op(TokenKind::RBrace, 1);
+      case '{':
+        if (!interp_.empty()) ++interp_.back();
+        return op(TokenKind::LBrace, 1);
+      case '}':
+        if (!interp_.empty()) {
+          if (interp_.back() == 0) {
+            interp_.pop_back();
+            op(TokenKind::InterpEnd, 1);
+            return template_text();
+          }
+          --interp_.back();
+        }
+        return op(TokenKind::RBrace, 1);
+      case ';': return op(TokenKind::Semicolon, 1);
       case ',': return op(TokenKind::Comma, 1);
       case ':': return op(TokenKind::Colon, 1);
       case '.': return op(TokenKind::Dot, 1);
@@ -113,7 +134,8 @@ class Lexer {
       case '>': return n == '=' ? op(TokenKind::Ge, 2) : op(TokenKind::Gt, 1);
       case '=':
         if (n == '=') return op(TokenKind::EqEq, 2);
-        fail(pos_, "unexpected '='");
+        if (n == '>') return op(TokenKind::Arrow, 2);
+        return op(TokenKind::Assign, 1);
       case '&':
         if (n == '&') return op(TokenKind::AndAnd, 2);
         fail(pos_, "unexpected '&'");
@@ -167,7 +189,7 @@ class Lexer {
       case 'r': out += '\r'; break;
       case 'b': out += '\b'; break;
       case 'f': out += '\f'; break;
-      case '\\': case '\'': case '"': case '/': out += e; break;
+      case '\\': case '\'': case '"': case '/': case '`': case '$': out += e; break;
       case 'u': {
         std::uint32_t cp = hex4();
         if (cp >= 0xD800 && cp <= 0xDBFF) {
@@ -183,6 +205,29 @@ class Lexer {
         break;
       }
       default: throw ParseError(b, pos_, std::string("unknown escape sequence '\\") + e + "'");
+    }
+  }
+
+  void template_text() {
+    const auto b = pos_;
+    std::string out;
+    while (true) {
+      if (at_end()) throw ParseError(b, pos_, "unterminated template string");
+      const char c = peek();
+      if (c == '`' || (c == '$' && peek(1) == '{')) {
+        emit(TokenKind::TemplateText, b);
+        out_.string_index.back() = static_cast<std::uint32_t>(out_.strings.size());
+        out_.strings.push_back(std::move(out));
+        if (c == '`') return op(TokenKind::TemplateEnd, 1);
+        interp_.push_back(0);
+        return op(TokenKind::InterpStart, 2);
+      }
+      if (c == '\\') {
+        escape(out);
+      } else {
+        out += c;
+        ++pos_;
+      }
     }
   }
 

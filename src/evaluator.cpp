@@ -339,13 +339,16 @@ Value eval_binary(EvalCtx& ctx, const Expr& e) {
       }
     }
     case BinOp::In:
+    case BinOp::NotIn: {
+      const bool want = op == BinOp::In;
       if (r.is_array()) {
         for (const auto& el : r)
-          if (json_equal(ctx, el, l)) return json(true);
-        return json(false);
+          if (json_equal(ctx, el, l)) return json(want);
+        return json(!want);
       }
-      if (r.is_object() && l.is_string()) return json(r.contains(str(l)));
+      if (r.is_object() && l.is_string()) return json(r.contains(str(l)) == want);
       return ctx.invalid("'in' expects an array, or a string key and an object");
+    }
     default: return arithmetic(ctx, op, l, r);
   }
 }
@@ -422,6 +425,13 @@ Value call_global(EvalCtx& ctx, const Expr& e) {
   args.reserve(e.kids.size());
   for (const auto& a : e.kids) args.push_back(eval(ctx, *a));
   ctx.span_ = e.span;
+  if (e.slot >= 0) {
+    const Global& g = globals()[static_cast<std::size_t>(e.slot)];
+    if (g.method < 0) return g.fn(ctx, null_json(), args);
+    Value self = std::move(args.front());
+    args.erase(args.begin());
+    return g.fn(ctx, self.get(), args);
+  }
   const auto& fns = ctx.program().globals;
   const auto it = fns.find(e.name);
   if (it == fns.end()) ctx.fail("unknown function: " + e.name);
@@ -435,7 +445,42 @@ Value call_global(EvalCtx& ctx, const Expr& e) {
   return out;
 }
 
+Value call_lambda_method(EvalCtx& ctx, const Segment& seg, const json& self) {
+  ctx.span_ = seg.span;
+  if (!self.is_array()) return ctx.invalid("collection method expects an array");
+  const std::string& name = seg.name;
+  if (seg.args.empty()) return json(static_cast<std::int64_t>(self.size()));
+  const Expr& lambda = *seg.args[0];
+  const Expr& body = *lambda.kids[0];
+  json out = json::array();
+  std::int64_t count = 0;
+  for (const auto& item : self) {
+    ctx.work();
+    ctx.local(lambda.slot) = &item;
+    Value res = eval(ctx, body);
+    ctx.span_ = seg.span;
+    if (name == "map") {
+      out.push_back(ctx.take(res));
+      continue;
+    }
+    const bool ok = json_truthy(res.get());
+    if (name == "any" && ok) return json(true);
+    if (name == "all" && !ok) return json(false);
+    if (!ok) continue;
+    if (name == "find") return ctx.copy(item);
+    if (name == "filter") out.push_back(ctx.copy(item));
+    if (name == "count") ++count;
+  }
+  if (name == "any") return json(false);
+  if (name == "all") return json(true);
+  if (name == "find") return json(nullptr);
+  if (name == "count") return json(count);
+  return out;
+}
+
 Value call_method(EvalCtx& ctx, const Segment& seg, Value& self) {
+  if (seg.builtin >= 0 && builtins()[static_cast<std::size_t>(seg.builtin)].takes_lambda())
+    return call_lambda_method(ctx, seg, self.get());
   Args args;
   args.reserve(seg.args.size());
   for (const auto& a : seg.args) args.push_back(eval(ctx, *a));
@@ -508,6 +553,32 @@ Value eval_node(EvalCtx& ctx, const Expr& e) {
     }
     case Kind::Chain: return eval_chain(ctx, e);
     case Kind::Call: return call_global(ctx, e);
+    case Kind::Local: {
+      const json* v = ctx.local(e.slot);
+      return Value::borrow(v ? *v : null_json());
+    }
+    case Kind::Let: {
+      Value bound = eval(ctx, *e.kids[0]);
+      ctx.local(e.slot) = &bound.get();
+      Value body = eval(ctx, *e.kids[1]);
+      ctx.local(e.slot) = nullptr;
+      // The body may borrow from the binding, which is about to go away.
+      if (body.borrowed() && !bound.borrowed()) return ctx.take(body);
+      return body;
+    }
+    case Kind::Lambda: ctx.fail("lambda used outside a collection method");
+    case Kind::Template: {
+      std::string out;
+      for (const auto& k : e.kids) {
+        Value v = eval(ctx, *k);
+        ctx.span_ = e.span;
+        const std::string part = stringify(ctx, v.get());
+        if (out.size() + part.size() > ctx.options().max_string_size) ctx.fail_limit("string size limit exceeded");
+        out.append(part);
+      }
+      ctx.check_string(out.size());
+      return json(std::move(out));
+    }
     case Kind::Array: {
       json out = json::array();
       ctx.alloc(EvalCtx::kNodeCost * e.kids.size());
@@ -521,9 +592,18 @@ Value eval_node(EvalCtx& ctx, const Expr& e) {
     case Kind::Object: {
       json out = json::object();
       for (std::size_t i = 0; i < e.kids.size(); ++i) {
+        std::string computed;
+        const std::string* key = &e.keys[i];
+        if (const auto& ke = e.key_exprs[i]) {
+          Value k = eval(ctx, *ke);
+          ctx.span_ = ke->span;
+          if (!k.get().is_string()) return ctx.invalid("computed object key must be a string");
+          computed = str(k.get());
+          key = &computed;
+        }
         Value v = eval(ctx, *e.kids[i]);
-        ctx.alloc(EvalCtx::kNodeCost + e.keys[i].size());
-        out[e.keys[i]] = ctx.take(v);
+        ctx.alloc(EvalCtx::kNodeCost + key->size());
+        out[*key] = ctx.take(v);
       }
       return out;
     }
@@ -580,6 +660,8 @@ void collect_paths(const Expr& e, std::vector<std::string>& out) {
   }
   for (const auto& seg : e.segments)
     for (const auto& a : seg.args) collect_paths(*a, out);
+  for (const auto& k : e.key_exprs)
+    if (k) collect_paths(*k, out);
 }
 
 }  // namespace
@@ -594,7 +676,16 @@ std::vector<std::string> referenced_paths(const Expr& e) {
 
 void resolve(Expr& e, const Program& p) {
   for (auto& k : e.kids) resolve(*k, p);
+  for (auto& k : e.key_exprs)
+    if (k) resolve(*k, p);
   if (e.kind == Kind::Call) {
+    e.slot = find_global(e.name);
+    if (e.slot >= 0) {
+      if (!p.enabled(e.name)) throw ParseError(e.span.begin, e.span.end, "function is disabled: " + e.name);
+      const Global& g = globals()[static_cast<std::size_t>(e.slot)];
+      check_arity(e.name, static_cast<int>(e.kids.size()), g.min_args, g.max_args, e.span);
+      return;
+    }
     const auto it = p.globals.find(e.name);
     if (it == p.globals.end()) throw ParseError(e.span.begin, e.span.end, "unknown function: " + e.name);
     const auto& spec = it->second.spec;
@@ -605,6 +696,13 @@ void resolve(Expr& e, const Program& p) {
     if (seg.kind != Segment::Kind::Method) continue;
     seg.builtin = find_builtin(seg.name);
     const int n = static_cast<int>(seg.args.size());
+    const bool wants_lambda = seg.builtin >= 0 && builtins()[static_cast<std::size_t>(seg.builtin)].takes_lambda();
+    for (const auto& a : seg.args) {
+      if ((a->kind == Kind::Lambda) != wants_lambda)
+        throw ParseError(a->span.begin, a->span.end,
+                         wants_lambda ? seg.name + "() expects a lambda such as item => item > 0"
+                                      : "lambdas are only allowed in collection methods");
+    }
     if (seg.builtin >= 0) {
       if (!p.enabled(seg.name)) throw ParseError(seg.span.begin, seg.span.end, "method is disabled: " + seg.name);
       const Builtin& b = builtins()[static_cast<std::size_t>(seg.builtin)];
@@ -623,6 +721,8 @@ void fold(ast::ExprPtr& e, const Program& limited) {
   for (auto& k : e->kids) fold(k, limited);
   for (auto& seg : e->segments)
     for (auto& a : seg.args) fold(a, limited);
+  for (auto& k : e->key_exprs)
+    if (k) fold(k, limited);
 
   if (e->kind != Kind::Unary && e->kind != Kind::Binary) return;
   for (const auto& k : e->kids)

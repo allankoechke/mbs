@@ -106,6 +106,13 @@ class EvalCtx {
   json invalid(const char* why);
 
   ast::Span span_{};
+  std::vector<const json*> locals;
+
+  const json*& local(int slot) {
+    const auto i = static_cast<std::size_t>(slot);
+    if (i >= locals.size()) locals.resize(i + 1, nullptr);
+    return locals[i];
+  }
 
   static constexpr std::size_t kNodeCost = 48;
 

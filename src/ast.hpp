@@ -11,7 +11,7 @@ namespace mbs::ast {
 enum class BinOp : std::uint8_t {
   Add, Sub, Mul, Div, Mod, Pow,
   Eq, Ne, Lt, Le, Gt, Ge,
-  And, Or, NullCoalesce, In,
+  And, Or, NullCoalesce, In, NotIn,
 };
 
 enum class UnOp : std::uint8_t { Not, Neg };
@@ -34,12 +34,13 @@ struct Segment {
 };
 
 struct Expr {
-  enum class Kind : std::uint8_t { Literal, Unary, Binary, Ternary, Chain, Array, Object, ContextVar, Call };
+  enum class Kind : std::uint8_t { Literal, Unary, Binary, Ternary, Chain, Array, Object, ContextVar, Call, Local, Let, Lambda, Template };
 
   Kind kind{Kind::Literal};
   std::uint8_t op{0};
   bool folded{false};
   std::uint16_t height{1};
+  std::int32_t slot{-1};  // Local/Let/Lambda slot, or Call built-in id
   Span span;
 
   nlohmann::json literal;
@@ -48,6 +49,7 @@ struct Expr {
   std::vector<ExprPtr> kids;
   std::vector<Segment> segments;  // Chain
   std::vector<std::string> keys;  // Object
+  std::vector<ExprPtr> key_exprs;  // Object computed keys (null for static keys)
 
   BinOp bin() const { return static_cast<BinOp>(op); }
   UnOp un() const { return static_cast<UnOp>(op); }

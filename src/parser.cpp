@@ -43,6 +43,31 @@ class Parser {
   std::size_t max_depth_;
   std::size_t i_{0};
   std::size_t depth_{0};
+  std::vector<std::string> scope_;
+
+  int find_local(std::string_view name) const {
+    for (std::size_t i = 0; i < scope_.size(); ++i)
+      if (scope_[i] == name) return static_cast<int>(i);
+    return -1;
+  }
+  int bind(const Token& id) {
+    const auto name = text(id);
+    if (find_local(name) >= 0) throw ParseError(id.begin, id.end, "'" + std::string(name) + "' is already defined");
+    scope_.emplace_back(name);
+    return static_cast<int>(scope_.size() - 1);
+  }
+  bool word(std::string_view w, std::size_t ahead = 0) const {
+    return peek(ahead).kind == TokenKind::Ident && text(peek(ahead)) == w;
+  }
+
+  template <typename F>
+  void list(TokenKind close, const char* what, F item) {
+    while (peek().kind != close) {
+      item();
+      if (!accept(TokenKind::Comma)) break;
+    }
+    expect(close, what);
+  }
 
   const Token& peek(std::size_t ahead = 0) const {
     return t_.items[std::min(i_ + ahead, t_.items.size() - 1)];
@@ -96,6 +121,8 @@ class Parser {
     n.span.end = std::max(n.span.end, prev_end());
     std::size_t h = 0;
     for (const auto& k : n.kids) h = std::max<std::size_t>(h, k->height);
+    for (const auto& k : n.key_exprs)
+      if (k) h = std::max<std::size_t>(h, k->height);
     for (const auto& s : n.segments)
       for (const auto& a : s.args) h = std::max<std::size_t>(h, a->height);
     if (h + 1 > max_depth_) too_deep(n.span.begin, n.span.end);
@@ -118,6 +145,22 @@ class Parser {
   }
 
   ExprPtr expr() {
+    if (word("let") && peek(1).kind == TokenKind::Ident) {
+      const Token kw = take();
+      const Token id = take();
+      expect(TokenKind::Assign, "'=' after let binding");
+      auto value = nested();
+      expect(TokenKind::Semicolon, "';' after let binding");
+      auto n = node(Expr::Kind::Let, kw.begin);
+      n->name = std::string(text(id));
+      n->slot = bind(id);
+      auto body = nested();
+      scope_.pop_back();
+      n->kids.push_back(std::move(value));
+      n->kids.push_back(std::move(body));
+      finish(*n);
+      return n;
+    }
     auto cond = coalesce();
     if (!accept(TokenKind::Question)) return cond;
     auto yes = nested();
@@ -161,14 +204,23 @@ class Parser {
     }
   }
 
+  bool at_comparison(BinOp& op) const {
+    if (word("not") && peek(1).kind == TokenKind::In) {
+      op = BinOp::NotIn;
+      return true;
+    }
+    return comparison_op(peek().kind, op);
+  }
+
   ExprPtr comparison() {
     auto left = additive();
     BinOp op{};
-    if (!comparison_op(peek().kind, op)) return left;
+    if (!at_comparison(op)) return left;
     take();
+    if (op == BinOp::NotIn) take();
     auto right = additive();
     BinOp again{};
-    if (comparison_op(peek().kind, again)) error("chained comparisons are not allowed; combine them with &&");
+    if (at_comparison(again)) error("chained comparisons are not allowed; combine them with &&");
     return binary(op, std::move(left), std::move(right));
   }
 
@@ -203,14 +255,26 @@ class Parser {
     return postfix();
   }
 
-  std::vector<ExprPtr> args() {
+  ExprPtr lambda() {
+    const Token id = take();
+    take();
+    auto n = node(Expr::Kind::Lambda, id.begin);
+    n->name = std::string(text(id));
+    n->slot = bind(id);
+    n->kids.push_back(nested());
+    scope_.pop_back();
+    finish(*n);
+    return n;
+  }
+
+  std::vector<ExprPtr> args(bool allow_lambda = false) {
     std::vector<ExprPtr> out;
-    if (peek().kind != TokenKind::RParen) {
-      do {
+    list(TokenKind::RParen, "')'", [&] {
+      if (allow_lambda && peek().kind == TokenKind::Ident && peek(1).kind == TokenKind::Arrow)
+        out.push_back(lambda());
+      else
         out.push_back(nested());
-      } while (accept(TokenKind::Comma));
-    }
-    expect(TokenKind::RParen, "')'");
+    });
     return out;
   }
 
@@ -234,7 +298,7 @@ class Parser {
         seg.span = Span{id.begin, id.end};
         if (accept(TokenKind::LParen)) {
           seg.kind = Segment::Kind::Method;
-          seg.args = args();
+          seg.args = args(true);
         }
       } else {
         const Token open = take();
@@ -284,6 +348,13 @@ class Parser {
         return n;
       }
       case TokenKind::Ident:
+        if (const int slot = find_local(text(tok)); slot >= 0) {
+          take();
+          auto n = node(Expr::Kind::Local, tok.begin);
+          n->name = std::string(text(tok));
+          n->slot = slot;
+          return n;
+        }
         if (peek(1).kind == TokenKind::LParen) {
           take();
           take();
@@ -304,12 +375,7 @@ class Parser {
       case TokenKind::LBracket: {
         take();
         auto n = node(Expr::Kind::Array, tok.begin);
-        if (peek().kind != TokenKind::RBracket) {
-          do {
-            n->kids.push_back(nested());
-          } while (accept(TokenKind::Comma));
-        }
-        expect(TokenKind::RBracket, "']'");
+        list(TokenKind::RBracket, "']'", [&] { n->kids.push_back(nested()); });
         finish(*n);
         return n;
       }
@@ -317,20 +383,39 @@ class Parser {
         take();
         auto n = node(Expr::Kind::Object, tok.begin);
         std::unordered_set<std::string> seen;
-        if (peek().kind != TokenKind::RBrace) {
-          do {
-            const Token kt = peek();
-            std::string key;
+        list(TokenKind::RBrace, "'}'", [&] {
+          const Token kt = peek();
+          std::string key;
+          ExprPtr computed;
+          if (accept(TokenKind::LBracket)) {
+            computed = nested();
+            expect(TokenKind::RBracket, "']'");
+          } else {
             if (kt.kind == TokenKind::String) key = take_string();
             else if (is_name(kt.kind)) key = std::string(text(take()));
             else error("expected string or identifier as object key");
             if (!seen.insert(key).second) throw ParseError(kt.begin, kt.end, "duplicate object key '" + key + "'");
-            expect(TokenKind::Colon, "':'");
-            n->keys.push_back(std::move(key));
-            n->kids.push_back(nested());
-          } while (accept(TokenKind::Comma));
+          }
+          expect(TokenKind::Colon, "':'");
+          n->keys.push_back(std::move(key));
+          n->key_exprs.push_back(std::move(computed));
+          n->kids.push_back(nested());
+        });
+        finish(*n);
+        return n;
+      }
+      case TokenKind::TemplateStart: {
+        take();
+        auto n = node(Expr::Kind::Template, tok.begin);
+        while (true) {
+          const Token part = peek();
+          std::string s = take_string();
+          if (!s.empty()) n->kids.push_back(literal(std::move(s), part.begin));
+          if (accept(TokenKind::TemplateEnd)) break;
+          expect(TokenKind::InterpStart, "'${'");
+          n->kids.push_back(nested());
+          expect(TokenKind::InterpEnd, "'}'");
         }
-        expect(TokenKind::RBrace, "'}'");
         finish(*n);
         return n;
       }

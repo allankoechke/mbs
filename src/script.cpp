@@ -198,7 +198,7 @@ void Script::register_function(std::string name, FunctionDef fn, FunctionSpec sp
 
 void Script::register_global(std::string name, GlobalFunctionDef fn, FunctionSpec spec) {
   validate_registration(name, static_cast<bool>(fn), spec);
-  if (name == "true" || name == "false" || name == "null" || name == "in")
+  if (name == "true" || name == "false" || name == "null" || name == "in" || name == "let" || find_global(name) >= 0)
     throw std::invalid_argument("reserved function name: " + name);
   state_->globals[std::move(name)] = CustomGlobal{std::move(fn), std::move(spec)};
 }

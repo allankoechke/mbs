@@ -26,6 +26,7 @@ enum class TokenKind : std::uint8_t {
   Bang, EqEq, Ne, Lt, Le, Gt, Ge, AndAnd, OrOr,
   LParen, RParen, LBracket, RBracket, LBrace, RBrace,
   Comma, Dot, Colon, QuestionQuestion, Question,
+  Assign, Semicolon, Arrow, TemplateStart, TemplateText, InterpStart, InterpEnd, TemplateEnd,
 };
 
 struct Token {
